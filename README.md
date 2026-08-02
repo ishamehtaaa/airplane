@@ -57,31 +57,31 @@ failures are listed at the end.
 
 ## Run it on a server (always-on deal watching)
 
-`deals scan --notify` pushes **new** deals to Telegram — a deal is only alerted
-once per exact trip, and re-alerted only if its price drops another
+`deals watch` loops forever: scan → push new deals to Telegram → sleep until the
+next slot (default every 3h, 06:00–23:00 local, +10 min jitter). A deal is only
+alerted once per exact trip, and re-alerted only if its price drops another
 `renotify_drop_pct` percent. Failed sends retry on the next scan; departed trips
-are pruned automatically.
+are pruned automatically. Config is reloaded before every scan, so editing
+config.toml doesn't need a restart. `--wide-every 4` makes every 4th scan a wide
+sweep.
 
 Setup:
 
 1. Create a bot with [@BotFather](https://t.me/BotFather), message it once,
-   read your chat id from `api.telegram.org/bot<TOKEN>/getUpdates`, set
-   `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` (env vars preferred for the token).
-2. Verify with `uv run deals notify-test`.
+   read your chat id from `api.telegram.org/bot<TOKEN>/getUpdates`.
+2. `cp .env.example .env`, fill in both values (`.env` is git-ignored).
+3. Verify with `uv run deals notify-test`.
 
-On the Linux server (needs `uv`; `git clone` the repo, `uv sync`):
+Deploy (the `deploy` repo's docker-compose already has the service):
 
 ```bash
-mkdir -p ~/.config/systemd/user
-cp deploy/flight-deals.{service,timer} ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now flight-deals.timer
-loginctl enable-linger $USER          # keep timers running while logged out
-journalctl --user -u flight-deals.service -f   # watch logs
+# on the VM, next to the deploy/ checkout:
+git clone <this repo> airplane && cp <secrets> airplane/.env
+cd deploy && docker compose up -d --build flight-deals
+docker compose logs -f flight-deals        # watch it work
 ```
 
-The timer scans 6x/day (06:00–21:00, ±15 min jitter) with `--no-cache` so every
-run sees fresh prices. Edit `deploy/flight-deals.timer` to change the cadence.
+Price history lives in the `deals_data` volume; rebuilds never touch it.
 
 ## Caveats
 

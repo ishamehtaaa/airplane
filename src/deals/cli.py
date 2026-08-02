@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import random
 import subprocess
-from datetime import datetime
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -229,6 +231,80 @@ def history(
 
             table.add_row(f"{origin}→{dest}", ts[:16], fmt_price(Decimal(cents) / 100, cfg.general.currency))
     console.print(table)
+
+
+def next_wake(now: datetime, every_hours: float, from_hour: int, to_hour: int) -> datetime:
+    """Next scan time: `every_hours` from now, clamped into the [from_hour, to_hour) window."""
+    candidate = now + timedelta(hours=every_hours)
+    day_start = candidate.replace(hour=from_hour, minute=0, second=0, microsecond=0)
+    if candidate.hour >= to_hour:
+        return day_start + timedelta(days=1)
+    if candidate.hour < from_hour:
+        return day_start
+    return candidate
+
+
+@app.command()
+def watch(
+    config_path: Optional[Path] = CONFIG_OPT,
+    every_hours: float = typer.Option(3, help="Hours between scans"),
+    from_hour: int = typer.Option(6, help="No scans before this local hour"),
+    to_hour: int = typer.Option(23, help="No scans at/after this local hour"),
+    wide_every: int = typer.Option(0, help="Every Nth scan is a wide sweep (0 = never)"),
+) -> None:
+    """Run forever: scan + notify on a schedule. Designed for a container.
+
+    Plain-line logging (no progress bars), config reloaded before every scan,
+    always fresh prices (no response cache).
+    """
+    n = 0
+    while True:
+        cfg, cfg_path = _load(config_path)  # reload so config edits apply live
+        now = datetime.now()
+        if from_hour <= now.hour < to_hour:
+            n += 1
+            wide = wide_every > 0 and n % wide_every == 0
+            try:
+                _watch_scan_once(cfg, cfg_path, wide=wide)
+            except Exception as e:  # a bad scan must not kill the watcher
+                print(f"[watch] scan crashed: {e}", flush=True)
+        target = next_wake(datetime.now(), every_hours, from_hour, to_hour)
+        wait = max((target - datetime.now()).total_seconds(), 60) + random.uniform(0, 600)
+        print(f"[watch] next scan ~{target:%a %H:%M} +jitter", flush=True)
+        time.sleep(wait)
+
+
+def _watch_scan_once(cfg: Config, cfg_path: Path, wide: bool) -> None:
+    mode = "wide" if wide else "curated"
+    origins = cfg.wide.origins if (wide and cfg.wide.origins) else cfg.origins.default
+    dests = wide_destinations(cfg) if wide else curated_destinations(cfg)
+    lengths_limit = cfg.wide.trip_lengths_per_dest if wide else 3
+    plan = build_query_plan(cfg, dests, origins, lengths_limit=lengths_limit)
+    if len(plan) > cfg.scan.max_queries:
+        print(f"[scan] plan needs {len(plan)} queries > cap {cfg.scan.max_queries}; skipping", flush=True)
+        return
+
+    print(f"[scan] {mode}: {len(plan)} queries from {'/'.join(origins)}", flush=True)
+    provider = _make_provider(cfg)  # no cache wrapper: scheduled runs want fresh prices
+
+    def on_progress(q, kept, status):
+        if status == "failed":
+            print(f"[scan] {q.label} failed", flush=True)
+
+    started = datetime.now()
+    outcome = run_scan(cfg, plan, provider, mode=mode, on_progress=on_progress)
+    finished = datetime.now()
+
+    store = _open_store(cfg, cfg_path)
+    _record_and_refresh(cfg, cfg_path, store, outcome, provider.name, started, finished)
+    baselines = store.baselines()
+    _notify_new_deals(cfg, store, outcome, baselines)
+    mins = (finished - started).total_seconds() / 60
+    print(
+        f"[scan] done in {mins:.1f}m: {len(outcome.fares)} fares kept, "
+        f"{len(outcome.failures)} failures",
+        flush=True,
+    )
 
 
 @app.command("notify-test")

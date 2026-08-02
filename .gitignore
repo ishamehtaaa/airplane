@@ -11,3 +11,6 @@ wheels/
 
 # Runtime data (price history db, response cache, generated dashboard)
 var/
+
+# Telegram credentials (fed to the container via env_file)
+.env
