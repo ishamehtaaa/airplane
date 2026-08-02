@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import html
 import os
+import time
 from dataclasses import dataclass
 from datetime import date
+from typing import Callable
 
 import httpx
 
@@ -39,6 +41,14 @@ class NotifyResult:
     detail: str = ""
 
 
+@dataclass(frozen=True)
+class Message:
+    """One outgoing notification message and the alerts it contains."""
+
+    text: str
+    alerts: list[DealAlert]
+
+
 def _dates(depart: date, ret: date) -> str:
     if depart.month == ret.month:
         return f"{depart:%b} {depart.day}–{ret.day}"
@@ -59,25 +69,27 @@ def _group_header(a: DealAlert) -> str:
     return f"<b>{html.escape(a.dest_name)}</b> · {html.escape(a.route)}"
 
 
-def build_messages(alerts: list[DealAlert], per_message: int = 20) -> list[str]:
+def build_messages(alerts: list[DealAlert], per_message: int = 20) -> list[Message]:
     """Every deal, grouped by destination, split into Telegram-sized chunks.
 
-    Returns HTML-formatted message bodies (titles added per chunk).
+    Returns Messages pairing each HTML-formatted body (titles added per
+    chunk) with the alerts it contains.
     """
     if not alerts:
         return []
     ordered = sorted(alerts, key=lambda a: (a.dest_name, a.route, a.price))
 
-    bodies: list[str] = []
+    chunks: list[tuple[str, list[DealAlert]]] = []
     lines: list[str] = []
+    chunk_alerts: list[DealAlert] = []
     count = 0
     last_header: str | None = None
 
     def flush() -> None:
-        nonlocal lines, count, last_header
+        nonlocal lines, chunk_alerts, count, last_header
         if lines:
-            bodies.append("\n".join(lines))
-        lines, count, last_header = [], 0, None
+            chunks.append(("\n".join(lines), chunk_alerts))
+        lines, chunk_alerts, count, last_header = [], [], 0, None
 
     for a in ordered:
         header = _group_header(a)
@@ -91,15 +103,20 @@ def build_messages(alerts: list[DealAlert], per_message: int = 20) -> list[str]:
             lines.append(header)
             last_header = header
         lines.append(line)
+        chunk_alerts.append(a)
         count += 1
     flush()
 
-    n = len(bodies)
+    n = len(chunks)
     total = len(alerts)
     title = f"✈️ {total} new flight deal{'s' if total != 1 else ''}"
     if n == 1:
-        return [f"<b>{title}</b>\n\n{bodies[0]}"]
-    return [f"<b>{title} ({i + 1}/{n})</b>\n\n{b}" for i, b in enumerate(bodies)]
+        body, contained = chunks[0]
+        return [Message(f"<b>{title}</b>\n\n{body}", contained)]
+    return [
+        Message(f"<b>{title} ({i + 1}/{n})</b>\n\n{body}", contained)
+        for i, (body, contained) in enumerate(chunks)
+    ]
 
 
 def _len(lines: list[str]) -> int:
@@ -142,13 +159,25 @@ def make_notifiers(cfg: Config) -> list:
     return notifiers
 
 
-def send_alerts(cfg: Config, alerts: list[DealAlert]) -> list[NotifyResult]:
+def send_alerts(
+    cfg: Config,
+    alerts: list[DealAlert],
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[tuple[NotifyResult, list[DealAlert]]]:
+    """Send alerts on every configured channel, paced to respect Telegram's
+    ~1 msg/sec rate limit.
+
+    Returns one (result, alerts covered by that message) pair per
+    (notifier, message) send, so callers can tell exactly which alerts went out.
+    """
     if not alerts:
         return []
     notifiers = make_notifiers(cfg)
     messages = build_messages(alerts, cfg.notify.max_lines)
-    results: list[NotifyResult] = []
+    results: list[tuple[NotifyResult, list[DealAlert]]] = []
     for n in notifiers:
         for m in messages:
-            results.append(n.send(m))
+            if results:
+                sleep(1.1)
+            results.append((n.send(m.text), m.alerts))
     return results

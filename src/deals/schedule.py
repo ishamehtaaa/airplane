@@ -38,16 +38,25 @@ def resolve_rules(cfg: Config, dest: DestinationCfg, haul: str, today: date) -> 
     )
 
 
-def pick_lengths(length_min: int, length_max: int, limit: int = 3) -> list[int]:
-    """Sample trip lengths to query: all if the range is small, else min/mid/max."""
+def pick_lengths(length_min: int, length_max: int, limit: int = 3, offset: int = 0) -> list[int]:
+    """Sample trip lengths to query: all if the range fits in `limit`, else `limit`
+    evenly-spaced picks from the range, rotated by `offset` so that successive
+    offsets (e.g. one per day) eventually sample every length in the range.
+
+    Deterministic for a given offset; at offset 0 the picks include both endpoints
+    (limit >= 2). The union over any `span` consecutive offsets covers the range.
+    """
     span = length_max - length_min + 1
     if span <= limit:
         return list(range(length_min, length_max + 1))
+    lengths = list(range(length_min, length_max + 1))
+    phase = offset % span
+    rotated = lengths[phase:] + lengths[:phase]
     if limit == 1:
-        return [(length_min + length_max) // 2]
-    mid = (length_min + length_max) // 2
-    picks = {length_min, mid, length_max}
-    return sorted(picks)[:limit]
+        return [rotated[(span - 1) // 2]]
+    step = (span - 1) / (limit - 1)
+    picks = {rotated[round(i * step)] for i in range(limit)}
+    return sorted(picks)
 
 
 def trip_allowed(depart: date, length: int, rules: TripRules) -> bool:

@@ -38,7 +38,9 @@ class CachedProvider:
         self._tls.hit = value
 
     def _path(self, origin: str, dest: str, start: date, end: date, length: int) -> Path:
-        return self.cache_dir / f"{origin}-{dest}-{length}d-{start}-{end}.json"
+        cur = getattr(self.inner, "currency", "")
+        suffix = f"-{cur}" if cur else ""
+        return self.cache_dir / f"{origin}-{dest}-{length}d-{start}-{end}{suffix}.json"
 
     def search_date_grid(
         self,

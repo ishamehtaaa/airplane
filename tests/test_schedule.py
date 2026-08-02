@@ -23,13 +23,47 @@ class TestPickLengths:
         assert pick_lengths(3, 5) == [3, 4, 5]
         assert pick_lengths(4, 4) == [4]
 
-    def test_large_span_samples_min_mid_max(self):
-        assert pick_lengths(10, 14) == [10, 12, 14]
-        assert pick_lengths(3, 30) == [3, 16, 30]
+    def test_small_span_ignores_offset(self):
+        for offset in range(10):
+            assert pick_lengths(3, 5, offset=offset) == [3, 4, 5]
 
-    def test_limit_one_returns_mid(self):
+    def test_offset_zero_samples_min_mid_max(self):
+        assert pick_lengths(10, 14) == [10, 12, 14]
+
+    def test_offset_zero_includes_endpoints(self):
+        for lo, hi, limit in [(10, 14, 3), (3, 30, 3), (4, 8, 3), (10, 14, 2), (3, 30, 2)]:
+            picks = pick_lengths(lo, hi, limit=limit)
+            assert lo in picks and hi in picks
+
+    def test_limit_one_at_offset_zero_returns_mid(self):
         assert pick_lengths(10, 14, limit=1) == [12]
         assert pick_lengths(4, 5, limit=1) == [4]
+
+    def test_deterministic_sorted_distinct_in_range(self):
+        for lo, hi, limit in [(4, 8, 3), (10, 14, 3), (3, 30, 3), (10, 14, 2), (5, 9, 1)]:
+            for offset in range(0, 2 * (hi - lo + 1)):
+                picks = pick_lengths(lo, hi, limit=limit, offset=offset)
+                assert picks == pick_lengths(lo, hi, limit=limit, offset=offset)  # deterministic
+                assert picks == sorted(set(picks))  # sorted, distinct
+                assert all(lo <= p <= hi for p in picks)  # in range
+                assert len(picks) == min(limit, hi - lo + 1)
+
+    def test_rotation_covers_full_range_over_consecutive_offsets(self):
+        for lo, hi, limit in [(4, 8, 3), (10, 14, 3), (3, 30, 3), (10, 14, 2), (5, 12, 1)]:
+            span = hi - lo + 1
+            seen: set[int] = set()
+            for offset in range(span):
+                seen.update(pick_lengths(lo, hi, limit=limit, offset=offset))
+            assert seen == set(range(lo, hi + 1))
+
+    def test_limit_two_does_not_permanently_drop_max(self):
+        # old bug: sorted({min, mid, max})[:2] never returned max
+        span = 14 - 10 + 1
+        seen: set[int] = set()
+        for offset in range(span):
+            seen.update(pick_lengths(10, 14, limit=2, offset=offset))
+        assert 14 in seen
+        assert 14 in pick_lengths(10, 14, limit=2)  # offset 0 already spreads to max
 
 
 class TestTripAllowed:

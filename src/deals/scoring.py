@@ -11,23 +11,22 @@ from .providers.base import FareResult
 
 @dataclass(frozen=True)
 class RouteBaseline:
-    """Historical stats for an (origin, dest) route from prior scans."""
+    """Historical stats for an (origin, dest, trip_length) route from prior scans."""
 
     median: Decimal
-    p25: Decimal
     min: Decimal
-    points: int  # number of observations
-    scan_days: int  # distinct scan days behind those observations
+    points: int  # number of daily observations (distinct scan days)
 
 
 @dataclass(frozen=True)
 class DealScore:
-    abs_ok: bool
+    abs_ok: bool  # under the absolute price cap for the haul
+    abs_deal: bool  # abs_ok, qualified by history (see thresholds.abs_requires_history_ok)
     history_pct: float | None  # % below historical median; None without enough history
     price_per_day: Decimal
 
     def is_deal(self, below_median_pct: float) -> bool:
-        if self.abs_ok:
+        if self.abs_deal:
             return True
         return self.history_pct is not None and self.history_pct >= below_median_pct
 
@@ -45,14 +44,22 @@ def score(
     if (
         baseline is not None
         and baseline.points >= thresholds.min_history_points
-        and baseline.scan_days >= 3
         and baseline.median > 0
     ):
         history_pct = float((baseline.median - fare.price) / baseline.median * 100)
 
+    # A cap-price fare on a route with enough history only counts as a deal if it
+    # isn't above the historical median; without history the cap works as before.
+    abs_deal = abs_ok and (
+        history_pct is None
+        or not thresholds.abs_requires_history_ok
+        or history_pct >= 0
+    )
+
     length = max(fare.trip_length, 1)
     return DealScore(
         abs_ok=abs_ok,
+        abs_deal=abs_deal,
         history_pct=history_pct,
         price_per_day=fare.price / length,
     )

@@ -2,7 +2,13 @@ from datetime import timedelta
 from decimal import Decimal
 
 from deals.providers.base import FareResult, RateLimitedError
-from deals.scan import build_query_plan, run_scan
+from deals.scan import (
+    COOLDOWN_INITIAL_S,
+    COOLDOWN_RESET_SUCCESSES,
+    _Cooldown,
+    build_query_plan,
+    run_scan,
+)
 from tests.test_scan import MINIMAL, make_cfg, make_dest
 
 
@@ -65,3 +71,53 @@ def test_persistent_429_fails_after_retry_budget(monkeypatch):
     assert len(outcome.failures) == 1
     assert "3 attempts" in outcome.failures[0][1]
     assert provider.attempts["YVR-AAA-4"] == 3
+
+
+def test_single_success_between_trips_does_not_reset_penalty():
+    c = _Cooldown()
+    p1 = c.trip()
+    assert p1 == COOLDOWN_INITIAL_S
+    c.success()  # one lucky success amid throttling
+    p2 = c.trip()
+    assert p2 == COOLDOWN_INITIAL_S * 2  # backoff kept doubling, not reset
+
+
+def test_five_consecutive_successes_reset_penalty():
+    c = _Cooldown()
+    c.trip()
+    c.trip()  # penalty escalated past initial
+    for _ in range(COOLDOWN_RESET_SUCCESSES):
+        c.success()
+    assert c.trip() == COOLDOWN_INITIAL_S
+
+
+def test_trip_zeroes_success_streak():
+    c = _Cooldown()
+    c.trip()
+    for _ in range(COOLDOWN_RESET_SUCCESSES - 1):
+        c.success()
+    c.trip()  # resets the streak; penalty now doubled twice
+    for _ in range(COOLDOWN_RESET_SUCCESSES - 1):
+        c.success()  # still one short of a reset
+    assert c.trip() == COOLDOWN_INITIAL_S * 4
+
+
+def test_wait_staggers_only_after_actually_waiting(monkeypatch):
+    clock = {"t": 0.0}
+    monkeypatch.setattr("deals.scan.time.monotonic", lambda: clock["t"])
+    monkeypatch.setattr("deals.scan.random.uniform", lambda a, b: 1.5)
+
+    sleeps: list[float] = []
+
+    def fake_sleep(s):
+        clock["t"] += s
+        sleeps.append(s)
+
+    c = _Cooldown()
+    c.wait(fake_sleep)
+    assert sleeps == []  # no cooldown active: no sleep, no stagger
+
+    c.trip()
+    c.wait(fake_sleep)
+    assert sleeps[-1] == 1.5  # random stagger after serving the cooldown
+    assert sum(sleeps[:-1]) >= COOLDOWN_INITIAL_S

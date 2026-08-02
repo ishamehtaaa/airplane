@@ -129,7 +129,7 @@ def scan(
 
     store = _open_store(cfg, cfg_path)
     _record_and_refresh(cfg, cfg_path, store, outcome, provider_obj.name, started, finished)
-    baselines = store.baselines()  # excludes the scan just recorded
+    baselines = store.baselines(currency=cfg.general.currency)  # excludes the trailing 2 days
     render_scan_table(console, cfg, outcome, baselines=baselines, show_all=show_all)
 
     if notify:
@@ -162,7 +162,7 @@ def config_check(config_path: Optional[Path] = CONFIG_OPT) -> None:
     total = 0
     for d in dests:
         rules = resolve_rules(cfg, d.cfg, d.haul, today)
-        lengths = pick_lengths(rules.length_min, rules.length_max)
+        lengths = pick_lengths(rules.length_min, rules.length_max, offset=today.toordinal())
         n = len(lengths) * len(cfg.origins.default)
         total += n
         console.print(
@@ -314,8 +314,13 @@ def _watch_scan_once(cfg: Config, cfg_path: Path, wide: bool) -> None:
     lengths_limit = cfg.wide.trip_lengths_per_dest if wide else 3
     plan = build_query_plan(cfg, dests, origins, lengths_limit=lengths_limit)
     if len(plan) > cfg.scan.max_queries:
-        print(f"[scan] plan needs {len(plan)} queries > cap {cfg.scan.max_queries}; skipping", flush=True)
-        return
+        dropped = len(plan) - cfg.scan.max_queries
+        print(
+            f"[scan] WARNING: plan needs {len(plan)} queries > cap {cfg.scan.max_queries}; "
+            f"dropping {dropped} queries from the tail and proceeding",
+            flush=True,
+        )
+        plan = plan[: cfg.scan.max_queries]
 
     print(f"[scan] {mode}: {len(plan)} queries from {'/'.join(origins)}", flush=True)
     provider = _make_provider(cfg)  # no cache wrapper: scheduled runs want fresh prices
@@ -330,9 +335,12 @@ def _watch_scan_once(cfg: Config, cfg_path: Path, wide: bool) -> None:
         print(f"[scan] …and {len(outcome.failures) - 10} more failures", flush=True)
 
     store = _open_store(cfg, cfg_path)
-    _record_and_refresh(cfg, cfg_path, store, outcome, provider.name, started, finished)
-    baselines = store.baselines()
-    _notify_new_deals(cfg, store, outcome, baselines)
+    try:
+        _record_and_refresh(cfg, cfg_path, store, outcome, provider.name, started, finished)
+        baselines = store.baselines(currency=cfg.general.currency)
+        _notify_new_deals(cfg, store, outcome, baselines)
+    finally:
+        store.close()
     mins = (finished - started).total_seconds() / 60
     print(
         f"[scan] done in {mins:.1f}m: {len(outcome.fares)} fares kept, "
@@ -370,10 +378,10 @@ def notify_test(config_path: Optional[Path] = CONFIG_OPT) -> None:
             )
         ],
     )
-    for r in results:
+    for r, _ in results:
         mark = "[green]ok[/]" if r.ok else f"[red]FAILED[/] {r.detail}"
         console.print(f"  {r.channel}: {mark}")
-    if not all(r.ok for r in results):
+    if not all(r.ok for r, _ in results):
         raise typer.Exit(1)
 
 
@@ -392,7 +400,7 @@ def _notify_new_deals(cfg: Config, store, outcome, baselines) -> None:
     alerts, keys = [], []
     for sf in outcome.fares:
         f = sf.fare
-        s = score(f, sf.query.dest.haul, cfg.thresholds, baselines.get((f.origin, f.dest)))
+        s = score(f, sf.query.dest.haul, cfg.thresholds, baselines.get((f.origin, f.dest, f.trip_length)))
         if not s.is_deal(pct):
             continue
         depart, ret = f.depart_date.isoformat(), f.return_date.isoformat()
@@ -417,15 +425,27 @@ def _notify_new_deals(cfg: Config, store, outcome, baselines) -> None:
         console.print("[dim]no new deals to notify[/]")
         return
 
+    key_by_alert = {id(a): k for a, k in zip(alerts, keys)}
     results = send_alerts(cfg, alerts)
-    for r in results:
+    sent_ids: set[int] = set()
+    for r, covered in results:
         mark = "[green]ok[/]" if r.ok else f"[red]FAILED[/] {r.detail}"
         console.print(f"  notify {r.channel}: {mark}")
-    if any(r.ok for r in results):
-        # only mark on success so failed sends retry next scan
-        for key in keys:
-            store.mark_notified(*key)
-        console.print(f"[green]notified {len(alerts)} new deal{'s' if len(alerts) != 1 else ''}[/]")
+        if r.ok:
+            sent_ids.update(id(a) for a in covered)
+    # only mark alerts whose message actually went out, so failed sends
+    # retry next scan
+    sent = [a for a in alerts if id(a) in sent_ids]
+    for a in sent:
+        store.mark_notified(*key_by_alert[id(a)])
+    if sent:
+        console.print(f"[green]notified {len(sent)} new deal{'s' if len(sent) != 1 else ''}[/]")
+    failed = len(alerts) - len(sent)
+    if failed:
+        console.print(
+            f"[yellow]{failed} deal{'s' if failed != 1 else ''} failed to send; "
+            "will retry next scan[/]"
+        )
 
 
 def _open_store(cfg: Config, cfg_path: Path):

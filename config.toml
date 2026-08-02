@@ -36,7 +36,11 @@ long = { min = 10, max = 14 }    # Asia, Europe, South America…
 max_price = { short = 500, medium = 650, long = 1200 }
 # …or at least this % below the historical median you've seen for the route:
 below_median_pct = 25
+# Distinct scan days of history needed per route+trip-length before the median rule applies:
 min_history_points = 5
+# With enough history, a fare under max_price only counts as a deal if it isn't
+# above the route's historical median (routinely-cheap routes stop being permanent deals):
+abs_requires_history_ok = true
 
 [scan]
 delay_seconds = { min = 0.8, max = 2.0 }   # politeness jitter between Google queries

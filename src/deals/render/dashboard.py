@@ -76,14 +76,14 @@ def build_rows(cfg: Config, store: Store) -> tuple[list[dict], dict] | None:
     if latest is None:
         return None
     scan, results = latest
-    baselines = store.baselines()
+    baselines = store.baselines(currency=cfg.general.currency)
     histories = store.all_route_histories()
     pct = cfg.thresholds.below_median_pct
 
     scored = []
     for r in results:
         fare = _fare_from_row(r)
-        s = score(fare, r["haul"], cfg.thresholds, baselines.get((fare.origin, fare.dest)))
+        s = score(fare, r["haul"], cfg.thresholds, baselines.get((fare.origin, fare.dest, r["trip_length"])))
         scored.append((r, fare, s))
     scored.sort(key=lambda t: rank_key(t[1], t[2], pct))
 

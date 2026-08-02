@@ -19,35 +19,46 @@ from .schedule import TripRules, pick_lengths, resolve_rules, trip_allowed
 RATE_LIMIT_RETRIES = 3
 COOLDOWN_INITIAL_S = 60.0
 COOLDOWN_MAX_S = 300.0
+COOLDOWN_RESET_SUCCESSES = 5
 
 
 class _Cooldown:
     """Shared brake: a 429 on any worker pauses all workers, with the pause
-    doubling on repeated trips and resetting after a success."""
+    doubling on repeated trips and resetting only after a sustained run of
+    successes (so one lucky response between 429s doesn't defeat the backoff)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._until = 0.0
         self._penalty = COOLDOWN_INITIAL_S
+        self._successes = 0
 
     def wait(self, sleep) -> None:
+        waited = False
         while True:
             with self._lock:
                 remaining = self._until - time.monotonic()
             if remaining <= 0:
+                if waited:
+                    # stagger resumption so workers don't fire in lockstep
+                    sleep(random.uniform(0, 2.0))
                 return
+            waited = True
             sleep(min(remaining, 5.0))
 
     def trip(self) -> float:
         with self._lock:
+            self._successes = 0
             penalty = self._penalty
             self._until = max(self._until, time.monotonic() + penalty)
             self._penalty = min(self._penalty * 2, COOLDOWN_MAX_S)
             return penalty
 
-    def clear(self) -> None:
+    def success(self) -> None:
         with self._lock:
-            self._penalty = COOLDOWN_INITIAL_S
+            self._successes += 1
+            if self._successes >= COOLDOWN_RESET_SUCCESSES:
+                self._penalty = COOLDOWN_INITIAL_S
 
 
 @dataclass(frozen=True)
@@ -88,7 +99,9 @@ def build_query_plan(
     plan: list[Query] = []
     for dest in destinations:
         rules = resolve_rules(cfg, dest.cfg, dest.haul, today)
-        for length in pick_lengths(rules.length_min, rules.length_max, limit=lengths_limit):
+        for length in pick_lengths(
+            rules.length_min, rules.length_max, limit=lengths_limit, offset=today.toordinal()
+        ):
             for origin in origins:
                 plan.append(Query(origin=origin, dest=dest, trip_length=length, rules=rules))
     return plan
@@ -134,7 +147,7 @@ def run_scan(
                 continue
             except ProviderError as e:
                 return q, None, str(e)
-            cooldown.clear()
+            cooldown.success()
             return q, fares, None
         return q, None, f"{last_err} ({RATE_LIMIT_RETRIES} attempts)"
 

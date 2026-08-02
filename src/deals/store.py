@@ -13,6 +13,10 @@ from pathlib import Path
 from .scan import ScanOutcome
 from .scoring import RouteBaseline
 
+# Scans from the trailing N calendar days are excluded from baselines so a live
+# sale doesn't fold into its own comparison median.
+BASELINE_LAG_DAYS = 2
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scans (
   id INTEGER PRIMARY KEY,
@@ -119,33 +123,48 @@ class Store:
         self.conn.commit()
         return scan_id
 
-    def baselines(self, days: int = 90) -> dict[tuple[str, str], RouteBaseline]:
-        """Median/p25/min per route across scans in the trailing window,
-        excluding the most recent scan (it shouldn't be its own baseline)."""
-        cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
-        latest = self.conn.execute("SELECT MAX(id) AS id FROM scans").fetchone()["id"]
-        rows = self.conn.execute(
-            """
-            SELECT r.origin, r.dest, r.price_cents, date(s.started_at) AS scan_day
+    def baselines(
+        self, days: int = 90, currency: str | None = None
+    ) -> dict[tuple[str, str, int], RouteBaseline]:
+        """Median/min per (origin, dest, trip_length) over the trailing window.
+
+        Prices are first aggregated to one point per calendar day (the MIN seen
+        that day), so scan frequency and duplicate re-scans don't skew the
+        median. The trailing BASELINE_LAG_DAYS calendar days are excluded so a
+        live sale doesn't erase itself from the comparison.
+        """
+        now = datetime.now()
+        cutoff = (now - timedelta(days=days)).isoformat(timespec="seconds")
+        # Latest calendar day still included in the baseline (computed in
+        # Python, not SQL date('now'), so tests can control it via started_at).
+        lag_day = (now - timedelta(days=BASELINE_LAG_DAYS)).date().isoformat()
+        sql = """
+            SELECT r.origin, r.dest, r.trip_length,
+                   date(s.started_at) AS scan_day,
+                   MIN(r.price_cents) AS day_min_cents
             FROM results r JOIN scans s ON s.id = r.scan_id
-            WHERE s.started_at >= ? AND s.id != ?
-            """,
-            (cutoff, latest or -1),
-        ).fetchall()
+            WHERE s.started_at >= ? AND date(s.started_at) <= ?
+            """
+        params: list = [cutoff, lag_day]
+        if currency is not None:
+            sql += " AND r.currency = ?"
+            params.append(currency)
+        sql += " GROUP BY r.origin, r.dest, r.trip_length, scan_day"
+        rows = self.conn.execute(sql, params).fetchall()
 
-        by_route: dict[tuple[str, str], list[sqlite3.Row]] = {}
+        by_route: dict[tuple[str, str, int], list[int]] = {}
         for row in rows:
-            by_route.setdefault((row["origin"], row["dest"]), []).append(row)
+            by_route.setdefault(
+                (row["origin"], row["dest"], row["trip_length"]), []
+            ).append(row["day_min_cents"])
 
-        out: dict[tuple[str, str], RouteBaseline] = {}
-        for route, entries in by_route.items():
-            prices = sorted(e["price_cents"] for e in entries)
+        out: dict[tuple[str, str, int], RouteBaseline] = {}
+        for route, daily_mins in by_route.items():
+            daily_mins.sort()
             out[route] = RouteBaseline(
-                median=Decimal(statistics.median(prices)) / 100,
-                p25=Decimal(prices[len(prices) // 4]) / 100,
-                min=Decimal(prices[0]) / 100,
-                points=len(prices),
-                scan_days=len({e["scan_day"] for e in entries}),
+                median=Decimal(statistics.median(daily_mins)) / 100,
+                min=Decimal(daily_mins[0]) / 100,
+                points=len(daily_mins),
             )
         return out
 
@@ -182,7 +201,12 @@ class Store:
         ).fetchone()
         if row is None:
             return True
-        return price_cents <= row["price_cents"] * (1 - renotify_drop_pct / 100)
+        # strict drop required: with renotify_drop_pct=0 an equal price must
+        # NOT re-notify every scan
+        return (
+            price_cents < row["price_cents"]
+            and price_cents <= row["price_cents"] * (1 - renotify_drop_pct / 100)
+        )
 
     def mark_notified(self, origin: str, dest: str, depart: str, ret: str, price_cents: int) -> None:
         self.conn.execute(

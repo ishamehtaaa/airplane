@@ -42,6 +42,9 @@ Run `uv run deals config check` after editing.
 
 1. Schedule rules are resolved per destination and turned into a bounded query plan:
    one Google query per (origin, destination, trip length) — *not* per date pair.
+   When a destination's trip-length range is wider than the per-scan sample limit,
+   the sampled lengths rotate day by day so every length in the range gets covered
+   over successive scans.
 2. Each query returns a full price-per-departure-date calendar; dates violating your
    rules are filtered client-side, and the cheapest valid dates are kept.
 3. Results are stored in `var/deals.db`; deal scoring compares against your own

@@ -100,7 +100,13 @@ class ThresholdsCfg(BaseModel):
     model_config = ConfigDict(extra="forbid")
     max_price: dict[str, float] = {}
     below_median_pct: float = Field(default=25, ge=1, le=90)
+    # Distinct scan days of history required per route+trip-length before the
+    # median comparison applies:
     min_history_points: int = Field(default=5, ge=2)
+    # When a route has enough history, a fare under the absolute cap only counts
+    # as a deal if it is not above the historical median (history_pct >= 0);
+    # without history the cap works as before. Set False for cap-only behavior.
+    abs_requires_history_ok: bool = True
 
     @field_validator("max_price")
     @classmethod
@@ -180,9 +186,10 @@ class NotifyCfg(BaseModel):
     # Env vars TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID override (preferred for the token).
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
-    # Re-notify an already-seen deal only if its price drops by at least this %:
+    # Re-notify an already-seen deal only if its price drops by at least this %
+    # (0 = re-notify on any price drop; equal prices never re-notify):
     renotify_drop_pct: float = Field(default=5.0, ge=0, le=90)
-    # At most this many deals detailed per notification (the rest are counted):
+    # Deals per notification message (extras roll into follow-up messages):
     max_lines: int = Field(default=8, ge=1, le=25)
 
 

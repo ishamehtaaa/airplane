@@ -1,7 +1,9 @@
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
-from deals.notify import DealAlert, build_messages
+from deals import notify as notify_mod
+from deals.notify import DealAlert, NotifyResult, build_messages, send_alerts
 from deals.store import Store
 
 
@@ -23,37 +25,105 @@ class TestMessages:
     def test_single_deal(self):
         msgs = build_messages([alert()])
         assert len(msgs) == 1
-        assert "1 new flight deal</b>" in msgs[0]
-        assert '<a href="https://example.com/book">' in msgs[0]
-        assert "Tokyo" in msgs[0] and "C$959" in msgs[0]
+        assert "1 new flight deal</b>" in msgs[0].text
+        assert '<a href="https://example.com/book">' in msgs[0].text
+        assert "Tokyo" in msgs[0].text and "C$959" in msgs[0].text
 
     def test_all_deals_included_no_dashboard_mention(self):
         msgs = build_messages([alert(dest=f"City{i:02d}") for i in range(12)], per_message=20)
         assert len(msgs) == 1
-        assert msgs[0].count("example.com/book") == 12
-        assert "dashboard" not in msgs[0].lower()
-        assert "more" not in msgs[0].lower()
+        assert msgs[0].text.count("example.com/book") == 12
+        assert "dashboard" not in msgs[0].text.lower()
+        assert "more" not in msgs[0].text.lower()
 
     def test_grouping_dedupes_destination_headers(self):
         msgs = build_messages([alert(), alert(price="C$999"), alert(dest="Lisbon")])
-        assert msgs[0].count("<b>Tokyo</b>") == 1
-        assert msgs[0].count("<b>Lisbon</b>") == 1
+        assert msgs[0].text.count("<b>Tokyo</b>") == 1
+        assert msgs[0].text.count("<b>Lisbon</b>") == 1
 
     def test_chunking_splits_and_numbers_messages(self):
         msgs = build_messages([alert(dest=f"City{i:02d}") for i in range(25)], per_message=10)
         assert len(msgs) == 3
-        assert "(1/3)" in msgs[0] and "(3/3)" in msgs[2]
-        assert sum(m.count("example.com/book") for m in msgs) == 25
+        assert "(1/3)" in msgs[0].text and "(3/3)" in msgs[2].text
+        assert sum(m.text.count("example.com/book") for m in msgs) == 25
 
     def test_pct_shown_only_when_set(self):
-        with_pct = build_messages([alert(pct=27.4)])[0]
-        without = build_messages([alert()])[0]
+        with_pct = build_messages([alert(pct=27.4)])[0].text
+        without = build_messages([alert()])[0].text
         assert "27%↓" in with_pct
         assert "↓" not in without
 
     def test_html_escaping(self):
         msgs = build_messages([alert(dest="A&W <Town>")])
-        assert "A&amp;W &lt;Town&gt;" in msgs[0]
+        assert "A&amp;W &lt;Town&gt;" in msgs[0].text
+
+    def test_each_message_knows_its_alerts(self):
+        alerts = [alert(dest=f"City{i:02d}") for i in range(25)]
+        msgs = build_messages(alerts, per_message=10)
+        assert [len(m.alerts) for m in msgs] == [10, 10, 5]
+        # every alert appears in exactly one message
+        seen = [a for m in msgs for a in m.alerts]
+        assert sorted(a.dest_name for a in seen) == sorted(a.dest_name for a in alerts)
+        # and each message's text actually contains its alerts
+        for m in msgs:
+            for a in m.alerts:
+                assert a.dest_name in m.text
+
+
+class FakeNotifier:
+    channel = "fake"
+
+    def __init__(self, ok_pattern: list[bool]) -> None:
+        self.ok_pattern = ok_pattern
+        self.sent: list[str] = []
+
+    def send(self, text: str) -> NotifyResult:
+        ok = self.ok_pattern[len(self.sent)]
+        self.sent.append(text)
+        return NotifyResult(self.channel, ok, "" if ok else "rate limited")
+
+
+def fake_cfg(max_lines: int = 10):
+    return SimpleNamespace(notify=SimpleNamespace(max_lines=max_lines))
+
+
+class TestSendAlerts:
+    def test_results_paired_with_alerts_on_partial_failure(self, monkeypatch):
+        notifier = FakeNotifier([True, False])
+        monkeypatch.setattr(notify_mod, "make_notifiers", lambda cfg: [notifier])
+        alerts = [alert(dest=f"City{i:02d}") for i in range(15)]
+
+        results = send_alerts(fake_cfg(max_lines=10), alerts, sleep=lambda s: None)
+
+        assert len(results) == 2
+        (r1, a1), (r2, a2) = results
+        assert r1.ok and not r2.ok
+        assert len(a1) == 10 and len(a2) == 5
+        # the failed message's alerts are exactly the ones not in the ok message
+        ok_names = {a.dest_name for a in a1}
+        failed_names = {a.dest_name for a in a2}
+        assert ok_names.isdisjoint(failed_names)
+        assert ok_names | failed_names == {a.dest_name for a in alerts}
+
+    def test_paces_between_consecutive_sends(self, monkeypatch):
+        notifier = FakeNotifier([True, True, True])
+        monkeypatch.setattr(notify_mod, "make_notifiers", lambda cfg: [notifier])
+        sleeps: list[float] = []
+
+        send_alerts(
+            fake_cfg(max_lines=10),
+            [alert(dest=f"City{i:02d}") for i in range(25)],
+            sleep=sleeps.append,
+        )
+
+        assert len(notifier.sent) == 3
+        assert sleeps == [1.1, 1.1]  # no sleep before the first send
+
+    def test_no_alerts_sends_nothing(self, monkeypatch):
+        monkeypatch.setattr(
+            notify_mod, "make_notifiers", lambda cfg: [FakeNotifier([True])]
+        )
+        assert send_alerts(fake_cfg(), [], sleep=lambda s: None) == []
 
 
 class TestDedup:
@@ -74,6 +144,14 @@ class TestDedup:
         s = self.make_store(tmp_path)
         s.mark_notified("YVR", "NRT", "2026-11-25", "2026-12-05", 95900)
         assert s.is_new_deal("YVR", "NRT", "2026-11-25", "2026-12-05", 85000, 5)
+
+    def test_zero_pct_requires_strict_drop(self, tmp_path):
+        s = self.make_store(tmp_path)
+        s.mark_notified("YVR", "NRT", "2026-11-25", "2026-12-05", 95900)
+        # equal price with pct=0 must NOT re-notify
+        assert not s.is_new_deal("YVR", "NRT", "2026-11-25", "2026-12-05", 95900, 0)
+        # any strictly lower price with pct=0 does
+        assert s.is_new_deal("YVR", "NRT", "2026-11-25", "2026-12-05", 95899, 0)
 
     def test_different_dates_are_independent(self, tmp_path):
         s = self.make_store(tmp_path)

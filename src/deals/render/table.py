@@ -27,7 +27,7 @@ def render_scan_table(
     console: Console,
     cfg: Config,
     outcome: ScanOutcome,
-    baselines: dict[tuple[str, str], object] | None = None,
+    baselines: dict[tuple[str, str, int], object] | None = None,
     show_all: bool = False,
 ) -> None:
     baselines = baselines or {}
@@ -37,7 +37,7 @@ def render_scan_table(
             sf.fare,
             sf.query.dest.haul,
             cfg.thresholds,
-            baselines.get((sf.fare.origin, sf.fare.dest)),
+            baselines.get((sf.fare.origin, sf.fare.dest, sf.fare.trip_length)),
         )
         scored.append((sf, s))
     scored.sort(key=lambda t: rank_key(t[0].fare, t[1], cfg.thresholds.below_median_pct))
