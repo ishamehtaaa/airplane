@@ -233,6 +233,106 @@ def history(
     console.print(table)
 
 
+@app.command()
+def feeds(
+    config_path: Optional[Path] = CONFIG_OPT,
+    notify: bool = typer.Option(False, "--notify", help="Push new posts to Telegram"),
+) -> None:
+    """Poll deal-blog RSS/Atom feeds (the \\[feeds] config section) for new posts."""
+    cfg, cfg_path = _load(config_path)
+    if not cfg.feeds.sources:
+        console.print("[yellow]no feed sources configured — add \\[feeds] sources to config.toml[/]")
+        raise typer.Exit(1)
+    store = _open_store(cfg, cfg_path)
+    try:
+        _poll_feeds(cfg, store, notify=notify)
+    finally:
+        store.close()
+
+
+def _poll_feeds(cfg: Config, store, notify: bool) -> None:
+    """Fetch all configured feeds, print new posts, optionally push them to
+    Telegram. First poll of a source seeds its backlog silently. Items are
+    marked seen after printing, or (with notify) only after their message
+    actually sent, so failed sends retry next poll."""
+    import httpx
+    from rich.table import Table
+
+    from .feeds import build_feed_chunks, fetch_feed, filter_items, parse_feed, partition_new
+    from .notify import make_notifiers
+
+    store.prune_feed_seen()
+
+    items = []
+    with httpx.Client() as client:
+        for src in cfg.feeds.sources:
+            try:
+                items.extend(parse_feed(fetch_feed(client, src.url), src.name))
+            except Exception as e:  # one bad source never kills the poll
+                console.print(f"[yellow]feed {src.name} failed: {e}[/]")
+    items = filter_items(items, cfg.feeds.include, cfg.feeds.exclude)
+
+    fresh, seed = partition_new(store, items)
+    if seed:
+        store.mark_feed_seen(seed)
+        counts: dict[str, int] = {}
+        for it in seed:
+            counts[it.source] = counts.get(it.source, 0) + 1
+        for source, n in sorted(counts.items()):
+            console.print(f"[dim]seeded {n} items from {source}[/]")
+    if not fresh:
+        console.print("[dim]no new feed posts[/]")
+        return
+
+    table = Table(title=f"{len(fresh)} new feed post{'s' if len(fresh) != 1 else ''}")
+    table.add_column("Source")
+    table.add_column("Date")
+    table.add_column("Title")
+    from rich.text import Text
+
+    for it in fresh:
+        when = f"{it.published:%b} {it.published.day}" if it.published else "-"
+        if console.is_terminal:
+            title = Text(it.title, style=f"link {it.link}")
+        else:
+            title = Text.assemble(it.title, "\n", (it.link, "dim"))
+        table.add_row(it.source, when, title)
+    console.print(table)
+
+    if not notify:
+        store.mark_feed_seen(fresh)
+        return
+
+    notifiers = make_notifiers(cfg)
+    if not notifiers:
+        console.print("[yellow]notify requested but no channels configured; marking seen anyway[/]")
+        store.mark_feed_seen(fresh)
+        return
+
+    sent = failed = 0
+    first = True
+    for text, covered in build_feed_chunks(fresh):
+        delivered = False
+        for n in notifiers:
+            if not first:
+                time.sleep(1.1)  # Telegram ~1 msg/sec pacing (same as send_alerts)
+            first = False
+            r = n.send(text)
+            mark = "[green]ok[/]" if r.ok else f"[red]FAILED[/] {r.detail}"
+            console.print(f"  notify {r.channel}: {mark}")
+            delivered = delivered or r.ok
+        # mark only items whose message actually went out, so failures retry
+        if delivered:
+            store.mark_feed_seen(covered)
+            sent += len(covered)
+        else:
+            failed += len(covered)
+    if sent:
+        console.print(f"[green]notified {sent} new post{'s' if sent != 1 else ''}[/]")
+    if failed:
+        console.print(f"[yellow]{failed} post{'s' if failed != 1 else ''} failed to send; will retry next poll[/]")
+
+
 def next_wake(now: datetime, every_hours: float, from_hour: int, to_hour: int) -> datetime:
     """Next scan time: `every_hours` from now, clamped into the [from_hour, to_hour) window."""
     candidate = now + timedelta(hours=every_hours)
@@ -272,6 +372,15 @@ def watch(
                 _watch_scan_once(cfg, cfg_path, wide=wide)
             except Exception as e:  # a bad scan must not kill the watcher
                 print(f"[watch] scan crashed: {e}", flush=True)
+        if cfg.feeds.sources:  # poll deal blogs every loop, even outside scan hours
+            try:
+                feed_store = _open_store(cfg, cfg_path)
+                try:
+                    _poll_feeds(cfg, feed_store, notify=True)
+                finally:
+                    feed_store.close()
+            except Exception as e:  # a bad feed poll must not kill the watcher
+                print(f"[watch] feed poll crashed: {e}", flush=True)
         target = next_wake(datetime.now(), every_hours, from_hour, to_hour)
         wait = max((target - datetime.now()).total_seconds(), 60) + random.uniform(0, 600)
         print(f"[watch] next scan ~{target:%a %H:%M} +jitter", flush=True)
@@ -383,6 +492,145 @@ def notify_test(config_path: Optional[Path] = CONFIG_OPT) -> None:
         console.print(f"  {r.channel}: {mark}")
     if not all(r.ok for r, _ in results):
         raise typer.Exit(1)
+
+
+@app.command()
+def radar(
+    config_path: Optional[Path] = CONFIG_OPT,
+    wide: bool = typer.Option(False, "--wide", help="Sweep the built-in ~120-destination list instead of your curated one"),
+    origin: Optional[list[str]] = typer.Option(None, "--origin", help="Override origin airports"),
+    confirm: bool = typer.Option(False, "--confirm", help="Live-confirm flagged routes with Google Flights queries"),
+    months: Optional[int] = typer.Option(None, "--months", help="Override radar.months_ahead"),
+) -> None:
+    """Wide deal radar over cached Aviasales prices — no Google queries unless --confirm."""
+    import os
+    from datetime import date
+
+    from rich.table import Table
+
+    from .radar import RadarAuthError, RadarError, run_radar
+
+    cfg, cfg_path = _load(config_path)
+
+    token = os.environ.get("TRAVELPAYOUTS_TOKEN", cfg.radar.token)
+    if not token:
+        console.print(
+            "[red]no Travelpayouts token.[/] Sign up free at travelpayouts.com, then set the "
+            "TRAVELPAYOUTS_TOKEN env var (preferred) or \\[radar].token in config.toml."
+        )
+        raise typer.Exit(1)
+
+    if origin:
+        origins = [o.upper() for o in origin]
+    elif wide and cfg.wide.origins:
+        origins = cfg.wide.origins
+    else:
+        origins = cfg.origins.default
+    unknown = set(origins) - set(cfg.origins.airports)
+    if unknown:
+        console.print(f"[red]unknown origins:[/] {sorted(unknown)} (add to [origins].airports first)")
+        raise typer.Exit(1)
+
+    try:
+        dests = wide_destinations(cfg) if wide else curated_destinations(cfg)
+    except ValueError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+
+    store = _open_store(cfg, cfg_path)
+    baselines = store.baselines(currency=cfg.general.currency)
+
+    console.print(
+        f"Radar: {len(dests)} destinations x {'/'.join(origins)}, cached Aviasales prices…"
+    )
+    try:
+        out = run_radar(cfg, dests, origins, date.today(), token, baselines, months_ahead=months)
+    except RadarAuthError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    except RadarError as e:
+        console.print(f"[red]radar failed:[/] {e}")
+        raise typer.Exit(1)
+
+    from .render.table import fmt_dates, fmt_price
+
+    n = len(out.flagged)
+    table = Table(
+        title=f"{n} radar candidate{'s' if n != 1 else ''} "
+        "(cached prices via Aviasales — verify before booking)"
+    )
+    table.add_column("Dest")
+    table.add_column("Route")
+    table.add_column("Dates")
+    table.add_column("Cached price", justify="right")
+    table.add_column("vs median", justify="right")
+    for h in out.flagged:
+        c, s = h.candidate, h.score
+        if s.history_pct is None:
+            vs_median = "–"
+        elif s.history_pct >= 0:
+            vs_median = f"[green]{s.history_pct:.0f}% below[/]"
+        else:
+            vs_median = f"[red]{-s.history_pct:.0f}% above[/]"
+        table.add_row(
+            h.dest.name,
+            f"{c.origin}→{c.dest}",
+            fmt_dates(c.depart_date, c.return_date, c.trip_length),
+            fmt_price(c.price, c.currency),
+            vs_median,
+        )
+    console.print(table)
+
+    span = f" over {out.months[0]}..{out.months[-1]}" if out.months else ""
+    console.print(
+        f"[dim]coverage: {out.routes_with_data}/{out.routes_total} routes had cached data "
+        f"({out.api_calls} API calls{span})[/]"
+    )
+    if out.empty_routes:
+        if len(out.empty_routes) <= 10:
+            console.print(f"[dim]no cached data: {', '.join(f'{o}→{d}' for o, d in out.empty_routes)}[/]")
+        else:
+            console.print(f"[dim]no cached data on {len(out.empty_routes)} routes[/]")
+    for label, err in out.errors[:10]:
+        console.print(f"[yellow]{label}: {err}[/]")
+    if len(out.errors) > 10:
+        console.print(f"[yellow]…and {len(out.errors) - 10} more errors[/]")
+
+    if not confirm:
+        return
+    if not out.flagged:
+        console.print("[dim]nothing flagged — skipping confirmation scan[/]")
+        return
+
+    flagged_codes = {h.dest.code for h in out.flagged}
+    confirm_dests = [d for d in dests if d.code in flagged_codes]
+    lengths_limit = cfg.wide.trip_lengths_per_dest if wide else 3
+    plan = build_query_plan(cfg, confirm_dests, origins, lengths_limit=lengths_limit)
+    if len(plan) > cfg.scan.max_queries:
+        console.print(
+            f"[yellow]confirmation plan needs {len(plan)} queries > cap {cfg.scan.max_queries}; "
+            "trimming to the cap[/]"
+        )
+        plan = plan[: cfg.scan.max_queries]
+
+    provider_obj = _make_provider(cfg)
+    if cfg.scan.cache_ttl_hours > 0:
+        from .providers.cache import CachedProvider
+
+        provider_obj = CachedProvider(
+            provider_obj, cfg.data_dir(cfg_path) / "cache", cfg.scan.cache_ttl_hours
+        )
+
+    console.print(
+        f"Confirming {len(confirm_dests)} flagged destination{'s' if len(confirm_dests) != 1 else ''} "
+        f"on Google Flights ({len(plan)} queries)…"
+    )
+    started = datetime.now()
+    outcome = run_scan(cfg, plan, provider_obj, mode="radar-confirm")
+    finished = datetime.now()
+    _record_and_refresh(cfg, cfg_path, store, outcome, provider_obj.name, started, finished)
+    baselines = store.baselines(currency=cfg.general.currency)
+    render_scan_table(console, cfg, outcome, baselines=baselines)
 
 
 def _notify_new_deals(cfg: Config, store, outcome, baselines) -> None:

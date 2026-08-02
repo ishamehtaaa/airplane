@@ -12,7 +12,7 @@ data_dir = "var"
 airports = ["YVR", "YXX"]
 # Scanned by default; YXX is opt-in per scan (e.g. `deals scan --origin YVR --origin YXX`)
 # to keep the query budget down.
-default = ["YVR", "YXX"]
+default = ["YVR"]
 
 [schedule]
 # Days of week you can start a trip. Empty list = any day.
@@ -43,11 +43,12 @@ min_history_points = 5
 abs_requires_history_ok = true
 
 [scan]
-delay_seconds = { min = 0.8, max = 2.0 }   # politeness jitter between Google queries
+delay_seconds = { min = 2.0, max = 4.0 }   # politeness jitter between Google queries
 cache_ttl_hours = 6
 max_queries = 400
 keep_per_query = 2   # cheapest N valid dates kept per route+length
-workers = 8          # concurrent query threads (1-8; fli caps at 10 req/s globally anyway)
+workers = 2          # concurrent query threads (1-8); keep low on datacenter IPs — Google throttles them hard
+max_minutes = 30     # wall-clock budget per scan; leftover queries fail and retry next scan (0 = no limit)
 
 [notify]
 # Used by `deals scan --notify` (see deploy/ for running this on a server).
@@ -57,6 +58,14 @@ telegram_bot_token = ""
 telegram_chat_id = ""
 renotify_drop_pct = 5   # re-alert a known deal only if it drops another 5%
 max_lines = 20          # deals per Telegram message (extras roll into follow-up messages)
+
+[radar]
+# `deals radar` sweeps cached Aviasales prices (Travelpayouts Data API) to find
+# routes worth confirming, so scarce Google Flights queries are only spent on
+# candidates (`deals radar --confirm`). Sign-up at travelpayouts.com is free;
+# put the token in the TRAVELPAYOUTS_TOKEN env var (preferred) or here:
+# token = ""
+# months_ahead = 6   # calendar months of cached prices to sweep (1-12)
 
 [destinations]
 # Your curated list — scanned by default. ~20-50 places you'd actually go.
@@ -95,3 +104,20 @@ curated = [
 regions = []               # e.g. ["north-america", "asia", "europe"]; empty = all
 trip_lengths_per_dest = 1  # sample 1 representative length per destination
 origins = ["YVR"]          # wide mode uses fewer origins to control budget
+
+[feeds]
+# Deal-blog RSS/Atom feeds — mistake fares and flash sales that price scanning
+# structurally misses. Polled by `deals feeds` and on every `deals watch` loop;
+# new posts go to Telegram. A source's very first poll is seeded silently
+# (no backlog spam).
+sources = [
+    # YVR Deals (Chris Myden) — Atom; also mirrored at https://ydeals.com/output/rss/yvr.xml
+    { name = "YVR Deals", url = "https://www.yvrdeals.com/atom/1" },
+    # Secret Flying sits behind a Cloudflare browser challenge that 403s
+    # non-browser clients (verified Aug 2026); enable if that ever changes:
+    # { name = "Secret Flying", url = "https://www.secretflying.com/posts/feed/" },
+]
+# Case-insensitive substring filters on title+summary. Empty include = keep all;
+# exclude always wins over include.
+# include = ["vancouver", "yvr"]
+# exclude = ["business class"]

@@ -94,3 +94,36 @@ def test_single_worker_path():
     outcome = run_scan(cfg, plan, FakeProvider())
     assert outcome.queries_run == 2
     assert len(outcome.failures) == 1
+
+
+def test_wall_clock_budget_abandons_remaining_queries():
+    cfg = Config.model_validate(
+        {**MINIMAL, "scan": {"workers": 1, "delay_seconds": {"min": 0, "max": 0}, "max_minutes": 1}}
+    )
+    plan = build_query_plan(cfg, [make_dest(c) for c in ["AAA", "BBB", "CCC"]], ["YVR"])
+
+    fake_now = {"t": 0.0}
+    provider = FakeProvider()
+    inner = provider.search_date_grid
+
+    def slow_query(*args, **kwargs):
+        fake_now["t"] += 40.0  # each query "takes" 40s against a 60s budget
+        return inner(*args, **kwargs)
+
+    provider.search_date_grid = slow_query
+    outcome = run_scan(cfg, plan, provider, clock=lambda: fake_now["t"])
+
+    assert outcome.queries_run == 3
+    assert len(outcome.fares) == 4  # first two queries complete, keep 2 fares each
+    assert len(outcome.failures) == 1  # third is abandoned, not attempted
+    assert "budget" in outcome.failures[0][1]
+
+
+def test_zero_budget_means_no_limit():
+    cfg = Config.model_validate(
+        {**MINIMAL, "scan": {"workers": 1, "delay_seconds": {"min": 0, "max": 0}, "max_minutes": 0}}
+    )
+    plan = build_query_plan(cfg, [make_dest("AAA")], ["YVR"])
+    outcome = run_scan(cfg, plan, FakeProvider(), clock=lambda: 1e12)
+    assert outcome.queries_run == 1
+    assert not outcome.failures

@@ -137,6 +137,9 @@ class ScanCfg(BaseModel):
     keep_per_query: int = Field(default=2, ge=1, le=10)
     # concurrent query threads; fli rate-limits globally at 10 req/s regardless
     workers: int = Field(default=4, ge=1, le=8)
+    # wall-clock budget per scan; queries still pending when it expires are
+    # abandoned and reported as failures (they retry next scan). 0 = no limit.
+    max_minutes: float = Field(default=30, ge=0)
 
 
 class DestinationCfg(BaseModel):
@@ -193,11 +196,43 @@ class NotifyCfg(BaseModel):
     max_lines: int = Field(default=8, ge=1, le=25)
 
 
+class RadarCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # Travelpayouts/Aviasales Data API token — prefer the TRAVELPAYOUTS_TOKEN
+    # env var over storing it here (a free travelpayouts.com account provides one).
+    token: str = ""
+    # Calendar months of cached prices to sweep, starting at general.lead_days:
+    months_ahead: int = Field(default=6, ge=1, le=12)
+
+
 class WideCfg(BaseModel):
     model_config = ConfigDict(extra="forbid")
     regions: list[str] = []  # empty = all regions
     trip_lengths_per_dest: int = Field(default=1, ge=1, le=3)
     origins: list[str] = []  # empty = origins.default
+
+
+class FeedSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1)
+    url: str
+
+    @field_validator("url")
+    @classmethod
+    def _http(cls, v: str) -> str:
+        if not v.startswith("http"):
+            raise ValueError(f"feed url must start with http(s)://, got {v!r}")
+        return v
+
+
+class FeedsCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # Deal-blog RSS/Atom feeds polled by `deals feeds` and every `deals watch` loop:
+    sources: list[FeedSource] = []
+    # Case-insensitive substring filters over title+summary; empty include = keep
+    # everything, exclude always wins:
+    include: list[str] = []
+    exclude: list[str] = []
 
 
 class Config(BaseModel):
@@ -209,7 +244,9 @@ class Config(BaseModel):
     scan: ScanCfg = ScanCfg()
     destinations: DestinationsCfg
     wide: WideCfg = WideCfg()
+    feeds: FeedsCfg = FeedsCfg()
     notify: NotifyCfg = NotifyCfg()
+    radar: RadarCfg = RadarCfg()
 
     @model_validator(mode="after")
     def _wide_origins_known(self) -> "Config":

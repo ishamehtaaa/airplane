@@ -56,6 +56,13 @@ CREATE TABLE IF NOT EXISTS notified (
   notified_at TEXT NOT NULL,
   PRIMARY KEY (origin, dest, depart_date, return_date)
 );
+CREATE TABLE IF NOT EXISTS feed_seen (
+  source TEXT NOT NULL,
+  guid TEXT NOT NULL,
+  title TEXT NOT NULL,
+  seen_at TEXT NOT NULL,
+  PRIMARY KEY (source, guid)
+);
 PRAGMA user_version = 2;
 """
 
@@ -242,3 +249,36 @@ class Store:
                 (row["started_at"], row["min_cents"])
             )
         return out
+
+    # -- feed_seen: blog/RSS posts already announced (see feeds.py) ----------
+
+    def seen_feed_sources(self) -> set[str]:
+        """Source names with at least one feed_seen row (used to detect a
+        source's very first poll, which is seeded silently)."""
+        rows = self.conn.execute("SELECT DISTINCT source FROM feed_seen").fetchall()
+        return {row["source"] for row in rows}
+
+    def unseen_feed_items(self, items: list) -> list:
+        """Items (anything with .source/.guid) whose (source, guid) is absent."""
+        out = []
+        for it in items:
+            row = self.conn.execute(
+                "SELECT 1 FROM feed_seen WHERE source = ? AND guid = ?",
+                (it.source, it.guid),
+            ).fetchone()
+            if row is None:
+                out.append(it)
+        return out
+
+    def mark_feed_seen(self, items: list) -> None:
+        now = datetime.now().isoformat(timespec="seconds")
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO feed_seen (source, guid, title, seen_at) VALUES (?, ?, ?, ?)",
+            [(it.source, it.guid, it.title, now) for it in items],
+        )
+        self.conn.commit()
+
+    def prune_feed_seen(self, days: int = 90) -> None:
+        cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+        self.conn.execute("DELETE FROM feed_seen WHERE seen_at < ?", (cutoff,))
+        self.conn.commit()

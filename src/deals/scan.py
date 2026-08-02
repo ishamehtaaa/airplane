@@ -33,7 +33,7 @@ class _Cooldown:
         self._penalty = COOLDOWN_INITIAL_S
         self._successes = 0
 
-    def wait(self, sleep) -> None:
+    def wait(self, sleep, deadline: float | None = None, clock=time.monotonic) -> None:
         waited = False
         while True:
             with self._lock:
@@ -43,6 +43,8 @@ class _Cooldown:
                     # stagger resumption so workers don't fire in lockstep
                     sleep(random.uniform(0, 2.0))
                 return
+            if deadline is not None and clock() >= deadline:
+                return  # caller's scan budget is up; let it abandon the query
             waited = True
             sleep(min(remaining, 5.0))
 
@@ -114,6 +116,7 @@ def run_scan(
     mode: str = "curated",
     on_progress: Callable[[Query, int, str], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> ScanOutcome:
     """Execute the plan across cfg.scan.workers threads.
 
@@ -127,11 +130,20 @@ def run_scan(
     lock = threading.Lock()
     tls = threading.local()
     cooldown = _Cooldown()
+    budget_s = cfg.scan.max_minutes * 60
+    deadline = clock() + budget_s if budget_s > 0 else None
+
+    def out_of_time() -> bool:
+        return deadline is not None and clock() >= deadline
 
     def worker(q: Query) -> tuple[Query, list[FareResult] | None, str | None]:
         last_err = "rate limited"
         for _attempt in range(RATE_LIMIT_RETRIES):
-            cooldown.wait(sleep)
+            if out_of_time():
+                return q, None, "scan wall-clock budget exceeded"
+            cooldown.wait(sleep, deadline, clock)
+            if out_of_time():
+                return q, None, "scan wall-clock budget exceeded"
             # sleep between this thread's consecutive network calls, not before
             # its first, and not after a cache hit
             if getattr(tls, "made_call", False) and not getattr(provider, "last_was_hit", False):

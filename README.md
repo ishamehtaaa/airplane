@@ -56,7 +56,10 @@ Queries run across `scan.workers` threads (default 4; fli enforces a global
 10 req/s ceiling regardless), are jitter-delayed per worker, capped
 (`scan.max_queries`), and cached for `scan.cache_ttl_hours`, so re-runs are
 instant and Google isn't hammered. One route failing never kills a scan —
-failures are listed at the end.
+failures are listed at the end. Each scan also has a wall-clock budget
+(`scan.max_minutes`, default 30): if rate-limit cooldowns drag a scan past it,
+the remaining queries fail fast and simply retry on the next scan instead of
+grinding on for hours.
 
 ## Run it on a server (always-on deal watching)
 
@@ -90,6 +93,29 @@ The container also serves the dashboard on port 8080 (`watch --serve 8080`):
 only `dashboard.html` is exposed — the db and cache stay private. Caddy proxies
 it at `deals.ishamehta.ca` (needs a DNS A record pointing at the VM).
 
+## Radar: free wide coverage from cached prices
+
+Google restricts query volume, so `deals scan --wide` is a budgeted treat.
+`deals radar` gets wide coverage for free instead: it sweeps the
+Travelpayouts/Aviasales Data API — *cached* prices from real user searches,
+typically 2–7 days stale — over your destinations for the coming months,
+filters them through the same schedule rules, and scores them against your
+price history. Zero Google queries; Google is then spent only on confirming
+what the radar flags:
+
+```bash
+uv run deals radar                # curated list, cached prices only
+uv run deals radar --wide         # sweep the built-in ~120-destination list
+uv run deals radar --confirm      # live-confirm flagged routes on Google Flights
+uv run deals radar --months 3     # nearer-term sweep (default: radar.months_ahead)
+```
+
+Setup: a free [travelpayouts.com](https://www.travelpayouts.com) account gives
+an API token — put it in `.env` as `TRAVELPAYOUTS_TOKEN` (or under `[radar]` in
+config.toml). Two caveats: cached coverage on thinner YVR routes is spotty (the
+output's coverage line shows how many routes had any data), and cached prices
+are hints, not bookable fares — always verify, which is what `--confirm` is for.
+
 ## Caveats
 
 - `fli` rides Google's private API; if Google changes it, scans break until the
@@ -100,6 +126,27 @@ it at `deals.ishamehta.ca` (needs a DNS A record pointing at the VM).
 - Costco Travel has no API and aggressive bot protection, so dashboard rows for
   Costco-packaged markets (Hawaii, Mexico, Caribbean…) just link to
   costcotravel.ca for a manual look.
+
+## Deal-blog feeds (mistake fares & flash sales)
+
+Price scanning structurally misses mistake fares and flash sales — they're
+gone before a 3-hourly sweep, or hide behind booking tricks a calendar query
+can't see. The `[feeds]` config section subscribes to deal blogs instead:
+`deals feeds` polls each RSS/Atom source, remembers which posts it has seen
+(SQLite `feed_seen` table), and `deals feeds --notify` pushes only *new* posts
+to the same Telegram bot. `deals watch` polls feeds automatically on every
+loop iteration — even during hours when price scans are skipped.
+
+- Ships with [YVR Deals](https://www.yvrdeals.com/) (`https://www.yvrdeals.com/atom/1`,
+  Atom) enabled. Secret Flying is included commented-out: its feed currently
+  sits behind a Cloudflare browser challenge that blocks feed readers.
+- The first poll of a source is *seeded*: its current backlog is marked seen
+  without notifying, so a new subscription never spams old posts.
+- `include` / `exclude` are case-insensitive substring filters on
+  title+summary (exclude wins) — e.g. `exclude = ["business class"]`.
+- A post is only marked seen after its Telegram message actually sends;
+  failed sends retry on the next poll. Seen posts are pruned after 90 days
+  (feeds only carry recent items, so they can't reappear).
 
 ## Development
 
