@@ -2,8 +2,16 @@ from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
+
 from deals import notify as notify_mod
-from deals.notify import DealAlert, NotifyResult, build_messages, send_alerts
+from deals.notify import (
+    DealAlert,
+    NotifyResult,
+    TelegramNotifier,
+    build_messages,
+    send_alerts,
+)
 from deals.store import Store
 
 
@@ -165,3 +173,118 @@ class TestDedup:
         s.prune_notified()
         rows = s.conn.execute("SELECT depart_date FROM notified").fetchall()
         assert [r["depart_date"] for r in rows] == ["2099-01-01"]
+
+    def test_currency_change_renotifies(self, tmp_path):
+        s = self.make_store(tmp_path)
+        s.mark_notified("YVR", "NRT", "2026-11-25", "2026-12-05", 95900, currency="CAD")
+        # same currency: normal price-drop rules apply
+        assert not s.is_new_deal(
+            "YVR", "NRT", "2026-11-25", "2026-12-05", 95900, 5, currency="CAD"
+        )
+        # different currency: cents aren't comparable, always a new deal —
+        # even at nominally higher cents
+        assert s.is_new_deal(
+            "YVR", "NRT", "2026-11-25", "2026-12-05", 99900, 5, currency="USD"
+        )
+        assert s.is_new_deal(
+            "YVR", "NRT", "2026-11-25", "2026-12-05", 70000, 5, currency="USD"
+        )
+
+
+class FakeResponse:
+    def __init__(self, status_code: int = 200, payload: dict | None = None,
+                 detail: str = "") -> None:
+        self.status_code = status_code
+        self._payload = payload if payload is not None else {}
+        self._detail = detail
+
+    def json(self) -> dict:
+        return self._payload
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise httpx.HTTPStatusError(
+                self._detail or f"HTTP {self.status_code}",
+                request=None,
+                response=None,
+            )
+
+
+class TestTelegramNotifier:
+    TOKEN = "123456:SECRET-TOKEN"
+
+    def notifier(self, sleeps: list[float] | None = None) -> TelegramNotifier:
+        sleep = sleeps.append if sleeps is not None else (lambda s: None)
+        return TelegramNotifier(self.TOKEN, "42", sleep=sleep)
+
+    def test_token_redacted_from_transport_error(self, monkeypatch):
+        def boom(url, **kwargs):
+            raise httpx.ConnectError(f"connect failed for {url}")
+
+        monkeypatch.setattr(notify_mod.httpx, "post", boom)
+        result = self.notifier().send("hi")
+        assert not result.ok
+        assert self.TOKEN not in result.detail
+        assert "***" in result.detail
+
+    def test_token_redacted_from_http_status_error(self, monkeypatch):
+        resp = FakeResponse(
+            500,
+            detail=f"Server error for url https://api.telegram.org/bot{self.TOKEN}/sendMessage",
+        )
+        monkeypatch.setattr(notify_mod.httpx, "post", lambda url, **kw: resp)
+        result = self.notifier().send("hi")
+        assert not result.ok
+        assert self.TOKEN not in result.detail
+        assert "***" in result.detail
+
+    def test_429_sleeps_retry_after_and_retries_once(self, monkeypatch):
+        responses = [
+            FakeResponse(429, payload={"parameters": {"retry_after": 7}}),
+            FakeResponse(200),
+        ]
+        calls: list[str] = []
+        monkeypatch.setattr(
+            notify_mod.httpx, "post",
+            lambda url, **kw: (calls.append(url), responses.pop(0))[1],
+        )
+        sleeps: list[float] = []
+        result = self.notifier(sleeps).send("hi")
+        assert result.ok
+        assert sleeps == [7.0]
+        assert len(calls) == 2
+
+    def test_429_retry_after_is_capped(self, monkeypatch):
+        responses = [
+            FakeResponse(429, payload={"parameters": {"retry_after": 999}}),
+            FakeResponse(200),
+        ]
+        monkeypatch.setattr(
+            notify_mod.httpx, "post", lambda url, **kw: responses.pop(0)
+        )
+        sleeps: list[float] = []
+        assert self.notifier(sleeps).send("hi").ok
+        assert sleeps == [TelegramNotifier.MAX_RETRY_AFTER]
+
+    def test_429_missing_retry_after_uses_default_wait(self, monkeypatch):
+        responses = [FakeResponse(429, payload={"ok": False}), FakeResponse(200)]
+        monkeypatch.setattr(
+            notify_mod.httpx, "post", lambda url, **kw: responses.pop(0)
+        )
+        sleeps: list[float] = []
+        assert self.notifier(sleeps).send("hi").ok
+        assert sleeps == [3.0]
+
+    def test_429_twice_fails_after_single_retry(self, monkeypatch):
+        calls: list[str] = []
+
+        def post(url, **kw):
+            calls.append(url)
+            return FakeResponse(429, payload={"parameters": {"retry_after": 1}})
+
+        monkeypatch.setattr(notify_mod.httpx, "post", post)
+        sleeps: list[float] = []
+        result = self.notifier(sleeps).send("hi")
+        assert not result.ok
+        assert len(calls) == 2  # one retry, no more
+        assert sleeps == [1.0]

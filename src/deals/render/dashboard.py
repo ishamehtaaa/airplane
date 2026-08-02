@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from jinja2 import Environment, FileSystemLoader, select_autoescape
+from jinja2 import Environment, FileSystemLoader
 from markupsafe import Markup
 
 from ..config import Config
@@ -136,9 +137,12 @@ def render_dashboard(cfg: Config, store: Store, out_path: Path) -> Path | None:
     rows, meta = built
     env = Environment(
         loader=FileSystemLoader(Path(__file__).parent / "templates"),
-        autoescape=select_autoescape(["html"]),
+        autoescape=True,
     )
     html = env.get_template("dashboard.html.j2").render(rows=rows, meta=meta)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(html)
+    # write-then-rename so the serve thread never reads a half-written page
+    tmp = out_path.with_name(out_path.name + ".tmp")
+    tmp.write_text(html, encoding="utf-8")
+    os.replace(tmp, out_path)
     return out_path

@@ -6,8 +6,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import statistics
-from datetime import datetime, timedelta
-from decimal import Decimal
+from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from .scan import ScanOutcome
@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS notified (
   depart_date TEXT NOT NULL,
   return_date TEXT NOT NULL,
   price_cents INTEGER NOT NULL,
+  currency TEXT NOT NULL DEFAULT '',
   notified_at TEXT NOT NULL,
   PRIMARY KEY (origin, dest, depart_date, return_date)
 );
@@ -63,16 +64,42 @@ CREATE TABLE IF NOT EXISTS feed_seen (
   seen_at TEXT NOT NULL,
   PRIMARY KEY (source, guid)
 );
-PRAGMA user_version = 2;
+CREATE TABLE IF NOT EXISTS airports (
+  iata TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  city TEXT NOT NULL,
+  country TEXT NOT NULL,
+  lat REAL NOT NULL,
+  lon REAL NOT NULL,
+  tz TEXT NOT NULL
+);
+PRAGMA user_version = 3;
 """
 
 
 class Store:
     def __init__(self, db_path: Path) -> None:
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(db_path)
+        # WAL + a generous busy timeout so a manual `deals scan` and the watch
+        # daemon can share the DB without "database is locked" discarding a
+        # scan after its provider queries were already spent.
+        self.conn = sqlite3.connect(db_path, timeout=30)
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA busy_timeout=30000")
         self.conn.executescript(SCHEMA)
+        self._migrate()
+        self._airports_checked = False
+
+    def _migrate(self) -> None:
+        """Additive upgrades for DBs created before a column existed."""
+        try:
+            self.conn.execute(
+                "ALTER TABLE notified ADD COLUMN currency TEXT NOT NULL DEFAULT ''"
+            )
+            self.conn.commit()
+        except sqlite3.OperationalError:
+            pass  # duplicate column name: already present
 
     def close(self) -> None:
         self.conn.close()
@@ -109,11 +136,15 @@ class Store:
                     f.origin,
                     f.dest,
                     sf.query.dest.name,
-                    sf.query.dest.haul,
+                    sf.query.haul,
                     f.depart_date.isoformat(),
                     f.return_date.isoformat(),
                     f.trip_length,
-                    int(f.price * 100),
+                    int(
+                        (Decimal(str(f.price)) * 100).quantize(
+                            Decimal("1"), rounding=ROUND_HALF_UP
+                        )
+                    ),
                     f.currency,
                     f.stops,
                     f.airline,
@@ -199,14 +230,20 @@ class Store:
         ).fetchall()
 
     def is_new_deal(self, origin: str, dest: str, depart: str, ret: str,
-                    price_cents: int, renotify_drop_pct: float) -> bool:
-        """True if this exact trip was never notified, or its price has since
-        dropped by at least renotify_drop_pct."""
+                    price_cents: int, renotify_drop_pct: float,
+                    currency: str = "") -> bool:
+        """True if this exact trip was never notified, its currency has since
+        changed, or its price has since dropped by at least renotify_drop_pct."""
         row = self.conn.execute(
-            "SELECT price_cents FROM notified WHERE origin=? AND dest=? AND depart_date=? AND return_date=?",
+            "SELECT price_cents, currency FROM notified WHERE origin=? AND dest=? AND depart_date=? AND return_date=?",
             (origin, dest, depart, ret),
         ).fetchone()
         if row is None:
+            return True
+        # cents in different currencies aren't comparable; a currency switch
+        # means the stored price can't suppress this alert. Legacy rows (and
+        # callers) with '' are treated as same-currency.
+        if currency and row["currency"] and row["currency"] != currency:
             return True
         # strict drop required: with renotify_drop_pct=0 an equal price must
         # NOT re-notify every scan
@@ -215,20 +252,31 @@ class Store:
             and price_cents <= row["price_cents"] * (1 - renotify_drop_pct / 100)
         )
 
-    def mark_notified(self, origin: str, dest: str, depart: str, ret: str, price_cents: int) -> None:
+    def mark_notified(self, origin: str, dest: str, depart: str, ret: str,
+                      price_cents: int, currency: str = "") -> None:
         self.conn.execute(
-            "INSERT INTO notified (origin, dest, depart_date, return_date, price_cents, notified_at)"
-            " VALUES (?, ?, ?, ?, ?, ?)"
+            "INSERT INTO notified (origin, dest, depart_date, return_date, price_cents,"
+            " currency, notified_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(origin, dest, depart_date, return_date)"
-            " DO UPDATE SET price_cents=excluded.price_cents, notified_at=excluded.notified_at",
-            (origin, dest, depart, ret, price_cents,
+            " DO UPDATE SET price_cents=excluded.price_cents,"
+            " currency=excluded.currency, notified_at=excluded.notified_at",
+            (origin, dest, depart, ret, price_cents, currency,
              datetime.now().isoformat(timespec="seconds")),
         )
         self.conn.commit()
 
-    def prune_notified(self) -> None:
-        """Drop records for trips whose departure date has passed."""
-        self.conn.execute("DELETE FROM notified WHERE depart_date < date('now')")
+    def prune_notified(self, today: date | None = None) -> None:
+        """Drop records for trips whose departure date has passed.
+
+        Compared against the local calendar date computed in Python — SQLite's
+        date('now') is UTC, which in an evening local run would treat today's
+        departures as past, prune them, and let the next scan re-alert them.
+        """
+        if today is None:
+            today = datetime.now().date()
+        self.conn.execute(
+            "DELETE FROM notified WHERE depart_date < ?", (today.isoformat(),)
+        )
         self.conn.commit()
 
     def all_route_histories(self, days: int = 90) -> dict[tuple[str, str], list[tuple[str, int]]]:
@@ -249,6 +297,35 @@ class Store:
                 (row["started_at"], row["min_cents"])
             )
         return out
+
+    # -- airports: IATA coordinates for distance-derived haul (see geo.py) ---
+
+    def airport(self, iata: str) -> sqlite3.Row | None:
+        self._seed_airports()
+        return self.conn.execute(
+            "SELECT * FROM airports WHERE iata = ?", (iata,)
+        ).fetchone()
+
+    def _seed_airports(self) -> None:
+        """Idempotent bulk seed from the bundled airportsdata package (no
+        network). Lazy — run on first airport lookup — so opening the store
+        for scans/history never pays for parsing ~7,900 entries."""
+        if self._airports_checked:
+            return
+        self._airports_checked = True
+        if self.conn.execute("SELECT 1 FROM airports LIMIT 1").fetchone():
+            return
+        import airportsdata
+
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO airports (iata, name, city, country, lat, lon, tz)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (a["iata"], a["name"], a["city"], a["country"], a["lat"], a["lon"], a["tz"])
+                for a in airportsdata.load("IATA").values()
+            ],
+        )
+        self.conn.commit()
 
     # -- feed_seen: blog/RSS posts already announced (see feeds.py) ----------
 

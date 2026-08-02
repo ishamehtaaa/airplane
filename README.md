@@ -15,12 +15,15 @@ uv run deals scan                    # scan your curated list, print deals, upda
 uv run deals scan --open             # …and open the HTML dashboard when done
 uv run deals scan --wide             # sweep the built-in ~120-destination list
 uv run deals scan --dest NRT --dest LHR   # just these curated destinations
+uv run deals scan --haul short            # only short-haul destinations (also works with radar)
 uv run deals scan --origin YVR --origin YXX
 uv run deals scan --dry-run          # show the query plan, no Google calls
 uv run deals scan --all              # show every fare kept, not just deals
 
 uv run deals dashboard --open        # regenerate + open the dashboard from the last scan
 uv run deals history YVR-NRT         # cheapest observed price per scan for a route
+uv run deals destinations            # each destination with distance (km) + computed haul
+uv run deals destinations --wide --haul long   # …for the wide list, filtered by haul
 uv run deals config check            # validate config.toml, preview the scan plan
 ```
 
@@ -30,8 +33,13 @@ Everything personal lives in [`config.toml`](config.toml):
 
 - **`[schedule]`** — allowed departure weekdays, return weekdays, blackout date ranges.
 - **`[schedule.trip_length]`** — how long you stay, per haul class (short/medium/long).
-- **`[destinations]`** — your curated list; per-destination overrides for trip length
-  and weekdays beat the global rules.
+- **`[hauls]`** — haul class is *derived* from great-circle distance to each
+  destination (airport coordinates live in the SQLite store, seeded from the
+  bundled `airportsdata` package — no maintenance, no network). Defaults:
+  short ≤ 2,800 km < medium ≤ 5,500 km < long. A per-destination `haul = "…"`
+  is an optional override that always wins.
+- **`[destinations]`** — your curated list; per-destination overrides for trip length,
+  weekdays, and haul beat the global rules.
 - **`[thresholds]`** — what counts as a deal: absolute price caps per haul class, or
   ≥ N% below the historical median for the route (needs ~5 scans of history).
 - **`[origins]` / `[wide]`** — airports to fly from, and wide-sweep settings.
@@ -40,7 +48,9 @@ Run `uv run deals config check` after editing.
 
 ## How it works
 
-1. Schedule rules are resolved per destination and turned into a bounded query plan:
+1. Each destination is classified short/medium/long haul by distance from your
+   primary origin (`deals destinations` shows the result; `--haul` filters any
+   scan/radar/listing by it). Schedule rules are resolved per destination and turned into a bounded query plan:
    one Google query per (origin, destination, trip length) — *not* per date pair.
    When a destination's trip-length range is wider than the per-scan sample limit,
    the sampled lengths rotate day by day so every length in the range gets covered

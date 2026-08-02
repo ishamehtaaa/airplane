@@ -1,4 +1,8 @@
-"""Destination resolution: curated list, haul classification, wide sweep list."""
+"""Destination resolution: curated list and wide sweep list.
+
+Haul is derived from great-circle distance to the primary origin (see geo.py);
+a per-destination `haul` in config.toml is an explicit override that wins.
+"""
 
 from __future__ import annotations
 
@@ -7,57 +11,36 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Config, DestinationCfg
+from .geo import HaulResolver
 
 WIDE_LIST_PATH = Path(__file__).parent / "data" / "wide_destinations.toml"
-
-# Rough haul classes as seen from the Pacific Northwest (YVR/YXX/SEA).
-# A destination's config `haul` always wins; unknown codes default to medium.
-BUILTIN_HAUL: dict[str, str] = {
-    # short: West Coast + nearby
-    **dict.fromkeys(
-        ["LAX", "SFO", "SAN", "SJC", "OAK", "LAS", "PHX", "PDX", "SMF", "SLC",
-         "BOI", "GEG", "YYC", "YEG", "YXS", "YKA", "DEN"],
-        "short",
-    ),
-    # medium: rest of North America, Hawaii, Mexico, Central America
-    **dict.fromkeys(
-        ["YYZ", "YUL", "YOW", "YHZ", "YWG", "ORD", "MSP", "DFW", "IAH", "AUS",
-         "ATL", "MSY", "MIA", "MCO", "TPA", "JFK", "EWR", "LGA", "BOS", "DCA",
-         "IAD", "PHL", "CLT", "NAS", "HNL", "OGG", "KOA", "LIH", "ANC", "MEX",
-         "GDL", "CUN", "PVR", "SJD", "ZIH", "OAX", "SJO", "LIR", "PTY", "GUA",
-         "BZE", "SJU", "MBJ", "PUJ", "AUA", "CUR"],
-        "medium",
-    ),
-    # long: everything overseas
-    **dict.fromkeys(
-        ["NRT", "HND", "KIX", "ICN", "TPE", "HKG", "PVG", "PEK", "BKK", "SGN",
-         "HAN", "SIN", "KUL", "CGK", "DPS", "MNL", "DEL", "BOM", "SYD", "MEL",
-         "BNE", "AKL", "NAN", "PPT", "LHR", "LGW", "CDG", "AMS", "FRA", "MUC",
-         "ZRH", "GVA", "VIE", "PRG", "BUD", "WAW", "CPH", "OSL", "ARN", "HEL",
-         "KEF", "DUB", "EDI", "BCN", "MAD", "LIS", "OPO", "FCO", "MXP", "VCE",
-         "NAP", "ATH", "IST", "DXB", "DOH", "TLV", "CAI", "CMN", "JNB", "CPT",
-         "NBO", "GRU", "GIG", "EZE", "SCL", "LIM", "BOG", "UIO"],
-        "long",
-    ),
-}
 
 
 @dataclass(frozen=True)
 class Destination:
     code: str
     name: str
-    haul: str
+    haul: str  # as seen from the primary origin (config override wins)
     cfg: DestinationCfg
+    region: str | None = None
+    distance_km: float | None = None  # great-circle from the primary origin
 
 
-def haul_for(code: str, override: str | None = None) -> str:
-    return override or BUILTIN_HAUL.get(code, "medium")
-
-
-def curated_destinations(cfg: Config, only: list[str] | None = None) -> list[Destination]:
+def curated_destinations(
+    cfg: Config,
+    resolver: HaulResolver,
+    primary_origin: str,
+    only: list[str] | None = None,
+) -> list[Destination]:
     """The user's curated list, optionally filtered to specific codes via --dest."""
     dests = [
-        Destination(code=d.code, name=d.name, haul=haul_for(d.code, d.haul), cfg=d)
+        Destination(
+            code=d.code,
+            name=d.name,
+            haul=resolver.haul(primary_origin, d.code, d.haul),
+            cfg=d,
+            distance_km=resolver.distance_km(primary_origin, d.code),
+        )
         for d in cfg.destinations.curated
     ]
     if only:
@@ -77,7 +60,9 @@ def wide_regions() -> set[str]:
         return {d["region"] for d in tomllib.load(f)["dest"]}
 
 
-def wide_destinations(cfg: Config) -> list[Destination]:
+def wide_destinations(
+    cfg: Config, resolver: HaulResolver, primary_origin: str
+) -> list[Destination]:
     """The built-in sweep list, filtered by config [wide].regions (empty = all)."""
     with WIDE_LIST_PATH.open("rb") as f:
         entries = tomllib.load(f)["dest"]
@@ -92,8 +77,10 @@ def wide_destinations(cfg: Config) -> list[Destination]:
         Destination(
             code=d["code"],
             name=d["name"],
-            haul=d["haul"],
-            cfg=DestinationCfg(code=d["code"], name=d["name"], haul=d["haul"]),
+            haul=resolver.haul(primary_origin, d["code"]),
+            cfg=DestinationCfg(code=d["code"], name=d["name"]),
+            region=d["region"],
+            distance_km=resolver.distance_km(primary_origin, d["code"]),
         )
         for d in entries
     ]

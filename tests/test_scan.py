@@ -1,7 +1,9 @@
 import threading
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
+
+import pytest
 
 from deals.config import Config
 from deals.destinations import Destination
@@ -127,3 +129,87 @@ def test_zero_budget_means_no_limit():
     outcome = run_scan(cfg, plan, FakeProvider(), clock=lambda: 1e12)
     assert outcome.queries_run == 1
     assert not outcome.failures
+
+
+def test_unexpected_provider_exception_fails_query_not_scan():
+    cfg = make_cfg()
+    plan = build_query_plan(cfg, [make_dest("AAA"), make_dest("BBB"), make_dest("CCC")], ["YVR"])
+    provider = FakeProvider()
+    inner = provider.search_date_grid
+
+    def sometimes_kaboom(origin, dest, *args, **kwargs):
+        if dest == "BBB":
+            raise ValueError("kaboom")  # not a ProviderError
+        return inner(origin, dest, *args, **kwargs)
+
+    provider.search_date_grid = sometimes_kaboom
+    outcome = run_scan(cfg, plan, provider)
+
+    assert outcome.queries_run == 3
+    assert len(outcome.failures) == 1
+    assert outcome.failures[0][0].dest.code == "BBB"
+    assert "kaboom" in outcome.failures[0][1]
+    assert len(outcome.fares) == 4  # the other two queries still keep 2 fares each
+
+
+def test_query_haul_defaults_to_dest_haul():
+    plan = build_query_plan(make_cfg(), [make_dest("AAA")], ["YVR"])
+    assert plan[0].haul == "short"
+
+
+def test_query_haul_resolved_per_origin_pair():
+    plan = build_query_plan(
+        make_cfg(),
+        [make_dest("AAA")],
+        ["YVR", "SEA"],
+        haul_for=lambda origin, dest: "long" if origin == "SEA" else "short",
+    )
+    assert {q.origin: q.haul for q in plan} == {"YVR": "short", "SEA": "long"}
+
+
+class _Datapoint:
+    """fli datapoints are simple attribute holders: .date and .price."""
+
+    def __init__(self, date, price):
+        self.date = date
+        self.price = price
+
+
+def _fli_with_points(points):
+    from deals.providers.fli_provider import FliProvider
+
+    provider = FliProvider()
+
+    class _Client:
+        def search(self, filters, currency, country):
+            return points
+
+    provider._client = _Client()
+    return provider
+
+
+def _fli_search(provider):
+    today = date.today()
+    return provider.search_date_grid(
+        "YVR", "LAX", today + timedelta(days=30), today + timedelta(days=60), 4
+    )
+
+
+def test_fli_skips_malformed_datapoints():
+    today = date.today()
+    good_depart = datetime.combine(today + timedelta(days=31), datetime.min.time())
+    good = _Datapoint((good_depart, good_depart + timedelta(days=4)), 321.0)
+    bad_date = _Datapoint(None, 200.0)  # unpacking None raises
+    bad_price = _Datapoint((good_depart, good_depart + timedelta(days=4)), "n/a")
+
+    results = _fli_search(_fli_with_points([bad_date, good, bad_price]))
+
+    assert len(results) == 1
+    assert results[0].price == Decimal("321.0")
+    assert results[0].depart_date == good_depart.date()
+
+
+def test_fli_raises_when_all_datapoints_malformed():
+    provider = _fli_with_points([_Datapoint(None, 200.0), _Datapoint("junk", None)])
+    with pytest.raises(ProviderError, match="malformed"):
+        _fli_search(provider)

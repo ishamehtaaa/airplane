@@ -14,7 +14,7 @@ import typer
 from rich.console import Console
 from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
 
-from .config import Config, load_config
+from .config import HAUL_CLASSES, Config, load_config, load_env_file
 from .destinations import curated_destinations, wide_destinations
 from .scan import build_query_plan, run_scan
 from .schedule import describe_weekdays
@@ -23,13 +23,50 @@ from .render.table import render_scan_table
 app = typer.Typer(help="Personal flight-deals scanner tuned to your schedule.")
 config_app = typer.Typer(help="Inspect and validate config.toml.")
 app.add_typer(config_app, name="config")
-
 console = Console()
 
 CONFIG_OPT = typer.Option(None, "--config", "-c", help="Path to config.toml")
 
 
+def _resolve_destinations(cfg: Config, store, wide: bool, only, haul: Optional[str], primary_origin: str):
+    """Destination list with distance-derived hauls, plus the resolver for
+    per-(origin, dest) haul lookups. Warns about codes the airports table
+    doesn't know (their haul falls back to medium)."""
+    from .geo import HaulResolver
+
+    if haul is not None and haul not in HAUL_CLASSES:
+        console.print(f"[red]--haul must be one of {'/'.join(HAUL_CLASSES)}[/]")
+        raise typer.Exit(1)
+    resolver = HaulResolver(store, cfg.hauls)
+    try:
+        dests = (
+            wide_destinations(cfg, resolver, primary_origin)
+            if wide
+            else curated_destinations(cfg, resolver, primary_origin, only=only)
+        )
+    except ValueError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    if resolver.missing:
+        console.print(
+            "[yellow]not in the airports table (haul falls back to medium): "
+            f"{', '.join(sorted(resolver.missing))}[/]"
+        )
+    if haul:
+        dests = [d for d in dests if d.haul == haul]
+    return dests, resolver
+
+
+def _pair_haul(resolver):
+    """haul_for callback for build_query_plan/run_radar: per-(origin, dest)
+    distance haul, with the destination's config override winning."""
+    return lambda origin, dest: resolver.haul(origin, dest.code, dest.cfg.haul)
+
+
 def _load(config_path: Optional[Path]) -> tuple[Config, Path]:
+    # .env next to the config file actually in use (repo root for the default
+    # config); real env vars take precedence over file values
+    load_env_file(config_path.parent / ".env" if config_path else None)
     try:
         return load_config(config_path)
     except Exception as e:
@@ -43,6 +80,7 @@ def scan(
     wide: bool = typer.Option(False, "--wide", help="Sweep the built-in ~120-destination list instead of your curated one"),
     origin: Optional[list[str]] = typer.Option(None, "--origin", help="Override origin airports"),
     dest: Optional[list[str]] = typer.Option(None, "--dest", help="Scan only these curated destinations"),
+    haul: Optional[str] = typer.Option(None, "--haul", help="Only destinations of this computed haul class (short/medium/long)"),
     max_queries: Optional[int] = typer.Option(None, help="Override scan.max_queries"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Print the query plan and exit (no Google calls)"),
     no_cache: bool = typer.Option(False, "--no-cache", help="Skip the response cache and query Google fresh"),
@@ -68,21 +106,28 @@ def scan(
         console.print(f"[red]unknown origins:[/] {sorted(unknown)} (add to [origins].airports first)")
         raise typer.Exit(1)
 
-    try:
-        dests = wide_destinations(cfg) if wide else curated_destinations(cfg, only=dest)
-    except ValueError as e:
-        console.print(f"[red]{e}[/]")
-        raise typer.Exit(1)
+    store = _open_store(cfg, cfg_path)
+    dests, resolver = _resolve_destinations(
+        cfg, store, wide=wide, only=dest, haul=haul, primary_origin=origins[0]
+    )
+    if not dests:
+        console.print(f"[yellow]no destinations to scan (haul filter: {haul})[/]")
+        return
 
     lengths_limit = cfg.wide.trip_lengths_per_dest if wide else 3
-    plan = build_query_plan(cfg, dests, origins, lengths_limit=lengths_limit)
+    plan = build_query_plan(
+        cfg, dests, origins, lengths_limit=lengths_limit, haul_for=_pair_haul(resolver)
+    )
     cap = max_queries or cfg.scan.max_queries
     if len(plan) > cap:
-        console.print(
-            f"[red]plan needs {len(plan)} queries > cap {cap}.[/] "
+        over_cap = (
+            f"plan needs {len(plan)} queries > cap {cap}. "
             "Reduce origins/destinations/trip-length spans, or raise scan.max_queries."
         )
-        raise typer.Exit(1)
+        if not dry_run:  # inspecting an over-cap plan is exactly what --dry-run is for
+            console.print(f"[red]{over_cap}[/]")
+            raise typer.Exit(1)
+        console.print(f"[yellow]{over_cap}[/]")
 
     if dry_run:
         console.print(f"[bold]{len(plan)} queries[/] across {len(dests)} destinations x {len(origins)} origins:")
@@ -127,7 +172,6 @@ def scan(
         )
         finished = datetime.now()
 
-    store = _open_store(cfg, cfg_path)
     _record_and_refresh(cfg, cfg_path, store, outcome, provider_obj.name, started, finished)
     baselines = store.baselines(currency=cfg.general.currency)  # excludes the trailing 2 days
     render_scan_table(console, cfg, outcome, baselines=baselines, show_all=show_all)
@@ -158,18 +202,64 @@ def config_check(config_path: Optional[Path] = CONFIG_OPT) -> None:
             console.print(f"blackout: {b.start} .. {b.end}")
 
     today = date.today()
-    dests = curated_destinations(cfg)
+    store = _open_store(cfg, cfg_path)
+    dests, resolver = _resolve_destinations(
+        cfg, store, wide=False, only=None, haul=None, primary_origin=cfg.origins.default[0]
+    )
     total = 0
     for d in dests:
         rules = resolve_rules(cfg, d.cfg, d.haul, today)
         lengths = pick_lengths(rules.length_min, rules.length_max, offset=today.toordinal())
         n = len(lengths) * len(cfg.origins.default)
         total += n
+        km = f"{d.distance_km:,.0f} km" if d.distance_km is not None else "? km"
+        haul_txt = f"{d.haul}*" if d.cfg.haul else d.haul
         console.print(
-            f"  {d.code}  {d.name:<16} {d.haul:<6} lengths {lengths} "
+            f"  {d.code}  {d.name:<16} {km:>9}  {haul_txt:<7} lengths {lengths} "
             f"dep {describe_weekdays(rules.departure_weekdays):<12} → {n} queries"
         )
+    if any(d.cfg.haul for d in dests):
+        console.print("[dim]* haul overridden in config.toml (distance-derived otherwise)[/]")
     console.print(f"[bold]default scan total: {total} queries[/] (cap {cfg.scan.max_queries})")
+
+    missing = {o for o in cfg.origins.airports if resolver.coords(o) is None} | resolver.missing
+    if missing:
+        console.print(
+            f"[red]not in the airports table: {', '.join(sorted(missing))} — haul can't be "
+            "derived (scans fall back to medium). Fix the code or set a per-destination haul override.[/]"
+        )
+        raise typer.Exit(1)
+
+
+@app.command()
+def destinations(
+    config_path: Optional[Path] = CONFIG_OPT,
+    wide: bool = typer.Option(False, "--wide", help="List the built-in wide sweep list instead of your curated one"),
+    haul: Optional[str] = typer.Option(None, "--haul", help="Only this computed haul class (short/medium/long)"),
+) -> None:
+    """List destinations with computed distance and haul from the primary origin."""
+    from rich.table import Table
+
+    cfg, cfg_path = _load(config_path)
+    store = _open_store(cfg, cfg_path)
+    primary = cfg.origins.default[0]
+    dests, _ = _resolve_destinations(
+        cfg, store, wide=wide, only=None, haul=haul, primary_origin=primary
+    )
+    dests = sorted(dests, key=lambda d: (d.distance_km is None, d.distance_km or 0))
+
+    label = "wide" if wide else "curated"
+    table = Table(title=f"{len(dests)} {label} destination{'s' if len(dests) != 1 else ''} from {primary}")
+    table.add_column("Code")
+    table.add_column("Name")
+    table.add_column("Region")
+    table.add_column("Distance", justify="right")
+    table.add_column("Haul")
+    for d in dests:
+        km = f"{d.distance_km:,.0f} km" if d.distance_km is not None else "?"
+        haul_txt = f"{d.haul} (override)" if d.cfg.haul else d.haul
+        table.add_row(d.code, d.name, d.region or "–", km, haul_txt)
+    console.print(table)
 
 
 @app.command()
@@ -344,12 +434,23 @@ def next_wake(now: datetime, every_hours: float, from_hour: int, to_hour: int) -
     return candidate
 
 
+def _reload_config(config_path: Optional[Path], last_good: tuple[Config, Path]) -> tuple[Config, Path]:
+    """Reload config for the next watch iteration. Saving a half-edited or
+    invalid config.toml while the daemon runs must not kill it: warn and keep
+    the last-good config instead."""
+    try:
+        return load_config(config_path)
+    except Exception as e:
+        print(f"[watch] config reload failed ({e}); keeping last-good config", flush=True)
+        return last_good
+
+
 @app.command()
 def watch(
     config_path: Optional[Path] = CONFIG_OPT,
     every_hours: float = typer.Option(3, help="Hours between scans"),
-    from_hour: int = typer.Option(6, help="No scans before this local hour"),
-    to_hour: int = typer.Option(23, help="No scans at/after this local hour"),
+    from_hour: int = typer.Option(6, min=0, max=23, help="No scans before this local hour"),
+    to_hour: int = typer.Option(23, min=0, max=23, help="No scans at/after this local hour"),
     wide_every: int = typer.Option(0, help="Every Nth scan is a wide sweep (0 = never)"),
     serve: int = typer.Option(0, "--serve", help="Serve the dashboard over HTTP on this port (0 = off)"),
 ) -> None:
@@ -358,12 +459,16 @@ def watch(
     Plain-line logging (no progress bars), config reloaded before every scan,
     always fresh prices (no response cache).
     """
+    if from_hour >= to_hour:  # inverted window would sleep forever without error
+        console.print(f"[red]--from-hour {from_hour} must be earlier than --to-hour {to_hour}[/]")
+        raise typer.Exit(1)
+    cfg, cfg_path = _load(config_path)  # a bad config at startup still exits loudly
     if serve:
-        cfg, cfg_path = _load(config_path)
         _start_dashboard_server(cfg.data_dir(cfg_path), serve)
     n = 0
     while True:
-        cfg, cfg_path = _load(config_path)  # reload so config edits apply live
+        # reload so config edits apply live; a bad edit keeps the last-good config
+        cfg, cfg_path = _reload_config(config_path, (cfg, cfg_path))
         now = datetime.now()
         if from_hour <= now.hour < to_hour:
             n += 1
@@ -417,11 +522,30 @@ def _start_dashboard_server(var_dir: Path, port: int) -> None:
 
 
 def _watch_scan_once(cfg: Config, cfg_path: Path, wide: bool) -> None:
+    from .geo import HaulResolver
+
     mode = "wide" if wide else "curated"
     origins = cfg.wide.origins if (wide and cfg.wide.origins) else cfg.origins.default
-    dests = wide_destinations(cfg) if wide else curated_destinations(cfg)
-    lengths_limit = cfg.wide.trip_lengths_per_dest if wide else 3
-    plan = build_query_plan(cfg, dests, origins, lengths_limit=lengths_limit)
+    dest_store = _open_store(cfg, cfg_path)  # for the airports table only
+    try:
+        resolver = HaulResolver(dest_store, cfg.hauls)
+        dests = (
+            wide_destinations(cfg, resolver, origins[0])
+            if wide
+            else curated_destinations(cfg, resolver, origins[0])
+        )
+        if resolver.missing:
+            print(
+                "[scan] WARNING: not in the airports table (haul falls back to medium): "
+                f"{', '.join(sorted(resolver.missing))}",
+                flush=True,
+            )
+        lengths_limit = cfg.wide.trip_lengths_per_dest if wide else 3
+        plan = build_query_plan(
+            cfg, dests, origins, lengths_limit=lengths_limit, haul_for=_pair_haul(resolver)
+        )
+    finally:
+        dest_store.close()
     if len(plan) > cfg.scan.max_queries:
         dropped = len(plan) - cfg.scan.max_queries
         print(
@@ -499,6 +623,7 @@ def radar(
     config_path: Optional[Path] = CONFIG_OPT,
     wide: bool = typer.Option(False, "--wide", help="Sweep the built-in ~120-destination list instead of your curated one"),
     origin: Optional[list[str]] = typer.Option(None, "--origin", help="Override origin airports"),
+    haul: Optional[str] = typer.Option(None, "--haul", help="Only destinations of this computed haul class (short/medium/long)"),
     confirm: bool = typer.Option(False, "--confirm", help="Live-confirm flagged routes with Google Flights queries"),
     months: Optional[int] = typer.Option(None, "--months", help="Override radar.months_ahead"),
 ) -> None:
@@ -531,20 +656,23 @@ def radar(
         console.print(f"[red]unknown origins:[/] {sorted(unknown)} (add to [origins].airports first)")
         raise typer.Exit(1)
 
-    try:
-        dests = wide_destinations(cfg) if wide else curated_destinations(cfg)
-    except ValueError as e:
-        console.print(f"[red]{e}[/]")
-        raise typer.Exit(1)
-
     store = _open_store(cfg, cfg_path)
+    dests, resolver = _resolve_destinations(
+        cfg, store, wide=wide, only=None, haul=haul, primary_origin=origins[0]
+    )
+    if not dests:
+        console.print(f"[yellow]no destinations to sweep (haul filter: {haul})[/]")
+        return
     baselines = store.baselines(currency=cfg.general.currency)
 
     console.print(
         f"Radar: {len(dests)} destinations x {'/'.join(origins)}, cached Aviasales prices…"
     )
     try:
-        out = run_radar(cfg, dests, origins, date.today(), token, baselines, months_ahead=months)
+        out = run_radar(
+            cfg, dests, origins, date.today(), token, baselines,
+            months_ahead=months, haul_for=_pair_haul(resolver),
+        )
     except RadarAuthError as e:
         console.print(f"[red]{e}[/]")
         raise typer.Exit(1)
@@ -605,7 +733,9 @@ def radar(
     flagged_codes = {h.dest.code for h in out.flagged}
     confirm_dests = [d for d in dests if d.code in flagged_codes]
     lengths_limit = cfg.wide.trip_lengths_per_dest if wide else 3
-    plan = build_query_plan(cfg, confirm_dests, origins, lengths_limit=lengths_limit)
+    plan = build_query_plan(
+        cfg, confirm_dests, origins, lengths_limit=lengths_limit, haul_for=_pair_haul(resolver)
+    )
     if len(plan) > cfg.scan.max_queries:
         console.print(
             f"[yellow]confirmation plan needs {len(plan)} queries > cap {cfg.scan.max_queries}; "
@@ -634,6 +764,8 @@ def radar(
 
 
 def _notify_new_deals(cfg: Config, store, outcome, baselines) -> None:
+    from decimal import ROUND_HALF_UP, Decimal
+
     from .links import fare_link
     from .notify import DealAlert, make_notifiers, send_alerts
     from .render.table import fmt_price
@@ -648,12 +780,16 @@ def _notify_new_deals(cfg: Config, store, outcome, baselines) -> None:
     alerts, keys = [], []
     for sf in outcome.fares:
         f = sf.fare
-        s = score(f, sf.query.dest.haul, cfg.thresholds, baselines.get((f.origin, f.dest, f.trip_length)))
+        s = score(f, sf.query.haul, cfg.thresholds, baselines.get((f.origin, f.dest, f.trip_length)))
         if not s.is_deal(pct):
             continue
         depart, ret = f.depart_date.isoformat(), f.return_date.isoformat()
-        cents = int(f.price * 100)
-        if not store.is_new_deal(f.origin, f.dest, depart, ret, cents, cfg.notify.renotify_drop_pct):
+        cents = int(
+            (Decimal(str(f.price)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        )
+        if not store.is_new_deal(
+            f.origin, f.dest, depart, ret, cents, cfg.notify.renotify_drop_pct, f.currency
+        ):
             continue
         alerts.append(
             DealAlert(
@@ -667,7 +803,7 @@ def _notify_new_deals(cfg: Config, store, outcome, baselines) -> None:
                 link=fare_link(f, cfg.general.country),
             )
         )
-        keys.append((f.origin, f.dest, depart, ret, cents))
+        keys.append((f.origin, f.dest, depart, ret, cents, f.currency))
 
     if not alerts:
         console.print("[dim]no new deals to notify[/]")

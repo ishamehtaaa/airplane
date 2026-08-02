@@ -222,6 +222,7 @@ def run_radar(
     fetch: FetchFn | None = None,
     months_ahead: int | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    haul_for: Callable[[str, Destination], str] | None = None,
 ) -> RadarOutcome:
     """Sweep every (origin, destination) over each month in the window, filter
     candidates through the schedule rules, score against baselines, and keep
@@ -247,8 +248,11 @@ def run_radar(
 
     try:
         for dest in destinations:
+            # Rules (trip length) come from the primary origin's haul; the
+            # per-pair haul below only affects price caps in scoring.
             rules = resolve_rules(cfg, dest.cfg, dest.haul, today)
             for origin in origins:
+                pair_haul = haul_for(origin, dest) if haul_for else dest.haul
                 outcome.routes_total += 1
                 raw: list[RadarCandidate] = []
                 for month in months:
@@ -278,7 +282,7 @@ def run_radar(
                         continue
                     fare = _as_fare(c)
                     s = score(
-                        fare, dest.haul, cfg.thresholds, baselines.get((c.origin, c.dest, c.trip_length))
+                        fare, pair_haul, cfg.thresholds, baselines.get((c.origin, c.dest, c.trip_length))
                     )
                     scored.append((fare, c, s))
                 scored.sort(key=lambda t: t[0].price)

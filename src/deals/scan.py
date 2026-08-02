@@ -69,6 +69,7 @@ class Query:
     dest: Destination
     trip_length: int
     rules: TripRules
+    haul: str = "medium"  # of this (origin, dest) pair; price caps/scoring use it
 
     @property
     def label(self) -> str:
@@ -96,16 +97,24 @@ def build_query_plan(
     origins: list[str],
     today: date | None = None,
     lengths_limit: int = 3,
+    haul_for: Callable[[str, Destination], str] | None = None,
 ) -> list[Query]:
     today = today or date.today()
     plan: list[Query] = []
     for dest in destinations:
+        # Trip-length rules use the primary origin's haul (dest.haul): schedule
+        # rules are per destination, and the configured origins (YVR/YXX/SEA)
+        # are within ~200 km of each other, so a per-origin haul difference
+        # can't change trip length in practice.
         rules = resolve_rules(cfg, dest.cfg, dest.haul, today)
         for length in pick_lengths(
             rules.length_min, rules.length_max, limit=lengths_limit, offset=today.toordinal()
         ):
             for origin in origins:
-                plan.append(Query(origin=origin, dest=dest, trip_length=length, rules=rules))
+                haul = haul_for(origin, dest) if haul_for else dest.haul
+                plan.append(
+                    Query(origin=origin, dest=dest, trip_length=length, rules=rules, haul=haul)
+                )
     return plan
 
 
@@ -159,6 +168,8 @@ def run_scan(
                 continue
             except ProviderError as e:
                 return q, None, str(e)
+            except Exception as e:  # one route must never kill the scan
+                return q, None, f"unexpected error: {e!r}"
             cooldown.success()
             return q, fares, None
         return q, None, f"{last_err} ({RATE_LIMIT_RETRIES} attempts)"
@@ -185,7 +196,10 @@ def run_scan(
         return outcome
 
     with ThreadPoolExecutor(max_workers=workers) as ex:
-        futures = [ex.submit(worker, q) for q in plan]
+        futures = {ex.submit(worker, q): q for q in plan}
         for fut in as_completed(futures):
-            record(*fut.result())
+            try:
+                record(*fut.result())
+            except Exception as e:  # backstop: a broken worker fails its query only
+                record(futures[fut], None, f"unexpected error: {e!r}")
     return outcome

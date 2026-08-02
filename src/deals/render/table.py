@@ -35,7 +35,7 @@ def render_scan_table(
     for sf in outcome.fares:
         s = score(
             sf.fare,
-            sf.query.dest.haul,
+            sf.query.haul,
             cfg.thresholds,
             baselines.get((sf.fare.origin, sf.fare.dest, sf.fare.trip_length)),
         )

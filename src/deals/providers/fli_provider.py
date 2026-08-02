@@ -85,19 +85,29 @@ class FliProvider:
         except Exception as e:  # fli raises a zoo of exception types; contain them all
             raise ProviderError(f"{origin}->{dest} ({trip_length_days}d): {e}") from e
 
+        points = points or []
         results: list[FareResult] = []
-        for dp in points or []:
-            depart_dt, return_dt = dp.date  # round-trip grid: (depart, return) datetimes
-            if dp.price is None or dp.price <= 0:
-                continue
-            results.append(
-                FareResult(
-                    origin=origin,
-                    dest=dest,
-                    depart_date=depart_dt.date(),
-                    return_date=return_dt.date(),
-                    price=Decimal(str(dp.price)),
-                    currency=self.currency,
+        malformed = 0
+        for dp in points:
+            try:
+                depart_dt, return_dt = dp.date  # round-trip grid: (depart, return) datetimes
+                if dp.price is None or dp.price <= 0:
+                    continue
+                results.append(
+                    FareResult(
+                        origin=origin,
+                        dest=dest,
+                        depart_date=depart_dt.date(),
+                        return_date=return_dt.date(),
+                        price=Decimal(str(dp.price)),
+                        currency=self.currency,
+                    )
                 )
+            except Exception:  # fli response shape changed: skip the bad point
+                malformed += 1
+        if malformed and malformed == len(points):
+            raise ProviderError(
+                f"{origin}->{dest} ({trip_length_days}d): "
+                f"all {malformed} datapoints malformed"
             )
         return results

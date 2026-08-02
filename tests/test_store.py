@@ -1,8 +1,11 @@
-"""Store.baselines(): daily-min aggregation, lag exclusion, keying, currency."""
+"""Store: baselines (daily-min aggregation, lag exclusion, keying, currency),
+connection pragmas, cents rounding, schema migration, and prune timezone."""
 
-from datetime import datetime, timedelta
+import sqlite3
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -108,3 +111,130 @@ def test_window_cutoff_excludes_old_rows(store):
     b = store.baselines(days=90)[("YVR", "LAX", 5)]
     assert b.points == 1
     assert b.min == Decimal("300")
+
+
+# -- connection pragmas -------------------------------------------------------
+
+
+def test_connection_uses_wal_and_busy_timeout(store):
+    assert store.conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert store.conn.execute("PRAGMA busy_timeout").fetchone()[0] == 30000
+
+
+# -- record_scan cents rounding -----------------------------------------------
+
+
+def make_outcome(prices: list) -> SimpleNamespace:
+    """A minimal ScanOutcome stand-in with one fare per price."""
+    fares = []
+    for p in prices:
+        fare = SimpleNamespace(
+            origin="YVR",
+            dest="NRT",
+            depart_date=date(2026, 10, 1),
+            return_date=date(2026, 10, 11),
+            trip_length=10,
+            price=p,
+            currency="CAD",
+            stops=0,
+            airline="AC",
+            raw=None,
+        )
+        query = SimpleNamespace(dest=SimpleNamespace(name="Tokyo"), haul="long")
+        fares.append(SimpleNamespace(fare=fare, query=query))
+    return SimpleNamespace(
+        mode="curated", queries_planned=len(prices), failures=[], fares=fares
+    )
+
+
+def test_record_scan_rounds_cents_half_up(store):
+    now = datetime.now()
+    # 123.455 * 100 = 12345.5 -> 12346 half-up (truncation gave 12345);
+    # float 19.99 * 100 = 1998.999... -> 1999 (truncation gave 1998)
+    store.record_scan(make_outcome([Decimal("123.455"), 19.99]), "test", "hash", now, now)
+    rows = store.conn.execute("SELECT price_cents FROM results ORDER BY id").fetchall()
+    assert [r["price_cents"] for r in rows] == [12346, 1999]
+
+
+# -- airports: lazy idempotent seed from airportsdata -------------------------
+
+
+def test_airports_seed_and_lookup(tmp_path: Path):
+    s = Store(tmp_path / "deals.db")
+    yvr = s.airport("YVR")
+    assert "Vancouver" in yvr["name"]
+    assert 49 < yvr["lat"] < 50 and -124 < yvr["lon"] < -123
+    assert yvr["country"] == "CA" and yvr["tz"] == "America/Vancouver"
+    n = s.conn.execute("SELECT COUNT(*) FROM airports").fetchone()[0]
+    assert n > 7000
+    s.close()
+
+    # reopening never re-seeds or duplicates
+    s2 = Store(tmp_path / "deals.db")
+    assert s2.airport("LHR") is not None
+    assert s2.conn.execute("SELECT COUNT(*) FROM airports").fetchone()[0] == n
+    s2.close()
+
+
+def test_airports_seed_is_lazy(store):
+    # opening a store without touching hauls must not pay for the seed
+    assert store.conn.execute("SELECT COUNT(*) FROM airports").fetchone()[0] == 0
+
+
+def test_unknown_airport_returns_none(store):
+    assert store.airport("QZX") is None
+
+
+# -- notified: prune timezone, currency migration -----------------------------
+
+
+def test_prune_notified_compares_against_injected_local_date(store):
+    store.mark_notified("YVR", "NRT", "2026-08-01", "2026-08-10", 95900)
+    store.mark_notified("YVR", "NRT", "2026-08-02", "2026-08-10", 95900)
+    store.mark_notified("YVR", "NRT", "2026-08-03", "2026-08-10", 95900)
+
+    # Local calendar date is Aug 2; even if UTC has already rolled to Aug 3
+    # (evening in Vancouver), today's departure must survive the prune.
+    store.prune_notified(today=date(2026, 8, 2))
+
+    rows = store.conn.execute(
+        "SELECT depart_date FROM notified ORDER BY depart_date"
+    ).fetchall()
+    assert [r["depart_date"] for r in rows] == ["2026-08-02", "2026-08-03"]
+
+
+def test_migration_adds_currency_to_legacy_notified_table(tmp_path: Path):
+    db = tmp_path / "deals.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        CREATE TABLE notified (
+          origin TEXT NOT NULL,
+          dest TEXT NOT NULL,
+          depart_date TEXT NOT NULL,
+          return_date TEXT NOT NULL,
+          price_cents INTEGER NOT NULL,
+          notified_at TEXT NOT NULL,
+          PRIMARY KEY (origin, dest, depart_date, return_date)
+        );
+        INSERT INTO notified VALUES
+          ('YVR', 'NRT', '2099-01-01', '2099-01-10', 95900, '2026-08-01T10:00:00');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    s = Store(db)
+    cols = [r[1] for r in s.conn.execute("PRAGMA table_info(notified)")]
+    assert "currency" in cols
+    # legacy row survives with '' currency and still dedups in any currency
+    assert s.conn.execute("SELECT currency FROM notified").fetchone()[0] == ""
+    assert not s.is_new_deal(
+        "YVR", "NRT", "2099-01-01", "2099-01-10", 95900, 5, currency="CAD"
+    )
+    s.close()
+
+    # reopening is idempotent (ALTER tolerates the existing column)
+    s2 = Store(db)
+    assert s2.conn.execute("SELECT COUNT(*) FROM notified").fetchone()[0] == 1
+    s2.close()

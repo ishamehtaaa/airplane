@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 import tomllib
 from datetime import date
 from pathlib import Path
@@ -94,6 +96,22 @@ class ScheduleCfg(BaseModel):
         if missing:
             raise ValueError(f"trip_length missing haul classes: {sorted(missing)}")
         return v
+
+
+class HaulsCfg(BaseModel):
+    """Distance bands (km) for derived haul: short <= short_max_km < medium <= medium_max_km < long."""
+
+    model_config = ConfigDict(extra="forbid")
+    short_max_km: float = Field(default=2800, gt=0)
+    medium_max_km: float = Field(default=5500, gt=0)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "HaulsCfg":
+        if self.short_max_km >= self.medium_max_km:
+            raise ValueError(
+                f"hauls.short_max_km {self.short_max_km} must be < medium_max_km {self.medium_max_km}"
+            )
+        return self
 
 
 class ThresholdsCfg(BaseModel):
@@ -240,6 +258,7 @@ class Config(BaseModel):
     general: GeneralCfg = GeneralCfg()
     origins: OriginsCfg
     schedule: ScheduleCfg
+    hauls: HaulsCfg = HaulsCfg()
     thresholds: ThresholdsCfg = ThresholdsCfg()
     scan: ScanCfg = ScanCfg()
     destinations: DestinationsCfg
@@ -261,6 +280,34 @@ class Config(BaseModel):
 
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config.toml"
+
+
+def load_env_file(path: Path | None = None) -> None:
+    """Best-effort .env loader (KEY=VALUE lines, `export ` prefixes and inline
+    comments allowed) so local runs see the same secrets docker-compose injects
+    on the server. Existing environment variables always win. Empty values are
+    skipped so a blank `TOKEN=` line (as shipped in .env.example) never shadows
+    a token configured in config.toml. Missing file is fine."""
+    path = path or DEFAULT_CONFIG_PATH.parent / ".env"
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip().removeprefix("export ").strip()
+        if not key or any(ch.isspace() for ch in key):
+            continue  # malformed key, e.g. "BAD KEY=x"
+        value = value.strip()
+        if value[:1] in ("'", '"') and (end := value.find(value[0], 1)) != -1:
+            value = value[1:end]  # quoted: keep verbatim, drop trailing comment
+        else:
+            # a "#" at the start or after whitespace begins a comment; a "#"
+            # embedded in the value (pass#word) does not
+            value = re.split(r"(?:^|\s)#", value, maxsplit=1)[0].strip().strip("'\"")
+        if value and key not in os.environ:
+            os.environ[key] = value
 
 
 def load_config(path: Path | None = None) -> tuple[Config, Path]:

@@ -126,26 +126,52 @@ def _len(lines: list[str]) -> int:
 class TelegramNotifier:
     channel = "telegram"
 
-    def __init__(self, token: str, chat_id: str) -> None:
+    # Longest we'll honor Telegram's 429 retry_after before giving up.
+    MAX_RETRY_AFTER = 60.0
+
+    def __init__(
+        self,
+        token: str,
+        chat_id: str,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         self.token = token
         self.chat_id = chat_id
+        self._sleep = sleep
+
+    def _post(self, text: str) -> httpx.Response:
+        return httpx.post(
+            f"https://api.telegram.org/bot{self.token}/sendMessage",
+            json={
+                "chat_id": self.chat_id,
+                "text": text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            },
+            timeout=15,
+        )
+
+    def _redact(self, detail: str) -> str:
+        """The bot token is in the request URL, and httpx errors echo the URL;
+        keep it out of anything callers might print or log."""
+        return detail.replace(self.token, "***") if self.token else detail
 
     def send(self, text: str) -> NotifyResult:
         try:
-            r = httpx.post(
-                f"https://api.telegram.org/bot{self.token}/sendMessage",
-                json={
-                    "chat_id": self.chat_id,
-                    "text": text,
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": True,
-                },
-                timeout=15,
-            )
+            r = self._post(text)
+            if r.status_code == 429:
+                # Telegram says how long to back off (parameters.retry_after,
+                # seconds); wait it out (capped) and retry once.
+                try:
+                    wait = float(r.json()["parameters"]["retry_after"])
+                except Exception:
+                    wait = 3.0
+                self._sleep(min(max(wait, 0.0), self.MAX_RETRY_AFTER))
+                r = self._post(text)
             r.raise_for_status()
             return NotifyResult(self.channel, True)
         except Exception as e:
-            return NotifyResult(self.channel, False, str(e))
+            return NotifyResult(self.channel, False, self._redact(str(e)))
 
 
 def make_notifiers(cfg: Config) -> list:
