@@ -1,0 +1,93 @@
+# Flight deals scanner — personal config.
+# Run `uv run deals config check` after editing to validate and preview the scan plan.
+
+[general]
+currency = "CAD"
+country = "CA"
+horizon_days = 200   # search departures from today+lead_days .. today+horizon_days
+lead_days = 7        # skip the next week (last-minute fares are rarely deals)
+data_dir = "var"
+
+[origins]
+airports = ["YVR", "YXX"]
+# Scanned by default; YXX is opt-in per scan (e.g. `deals scan --origin YVR --origin YXX`)
+# to keep the query budget down.
+default = ["YVR", "YXX"]
+
+[schedule]
+# Days of week you can start a trip. Empty list = any day.
+# Example: departure_weekdays = ["thu", "fri", "sat"]
+departure_weekdays = []
+# Days of week you must be flying home on. Empty = any.
+return_weekdays = []
+# Date ranges you can't travel (trips overlapping these are excluded):
+blackout = [
+    # { from = "2026-09-08", to = "2026-09-20" },
+]
+
+# Trip length by haul class (how long you'd stay somewhere near vs. far).
+[schedule.trip_length]
+short = { min = 2, max = 5 }     # West Coast, Vegas, Calgary…
+medium = { min = 4, max = 8 }    # Hawaii, Mexico, East Coast…
+long = { min = 10, max = 14 }    # Asia, Europe, South America…
+
+[thresholds]
+# A fare is a DEAL if it's under the absolute price for its haul class (in CAD)…
+max_price = { short = 500, medium = 650, long = 1200 }
+# …or at least this % below the historical median you've seen for the route:
+below_median_pct = 25
+min_history_points = 5
+
+[scan]
+delay_seconds = { min = 0.8, max = 2.0 }   # politeness jitter between Google queries
+cache_ttl_hours = 6
+max_queries = 400
+keep_per_query = 2   # cheapest N valid dates kept per route+length
+workers = 8          # concurrent query threads (1-8; fli caps at 10 req/s globally anyway)
+
+[notify]
+# Used by `deals scan --notify` (see deploy/ for running this on a server).
+# Telegram: create a bot via @BotFather, get chat_id from /getUpdates.
+# Prefer env vars TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID for the secrets.
+telegram_bot_token = ""
+telegram_chat_id = ""
+renotify_drop_pct = 5   # re-alert a known deal only if it drops another 5%
+max_lines = 8           # deals detailed per push; the rest are summarized
+
+[destinations]
+# Your curated list — scanned by default. ~20-50 places you'd actually go.
+# Optional per-destination overrides: haul, trip_length, departure_weekdays.
+curated = [
+    # short haul
+    { code = "LAX", name = "Los Angeles" },
+    { code = "SFO", name = "San Francisco" },
+    { code = "SAN", name = "San Diego" },
+    { code = "LAS", name = "Las Vegas" },
+    { code = "PHX", name = "Phoenix" },
+
+    # medium haul
+    { code = "HNL", name = "Honolulu" },
+    { code = "OGG", name = "Maui" },
+    { code = "CUN", name = "Cancún" },
+    { code = "PVR", name = "Puerto Vallarta" },
+    { code = "SJD", name = "Cabo" },
+    { code = "MEX", name = "Mexico City" },
+    { code = "YYZ", name = "Toronto" },
+    { code = "JFK", name = "New York" },
+
+    # long haul
+    { code = "NRT", name = "Tokyo" },
+    { code = "ICN", name = "Seoul" },
+    { code = "BKK", name = "Bangkok" },
+    { code = "SIN", name = "Singapore" },
+    { code = "LHR", name = "London" },
+    { code = "CDG", name = "Paris" },
+    { code = "BCN", name = "Barcelona" },
+    { code = "FCO", name = "Rome" },
+]
+
+[wide]
+# `deals scan --wide` sweeps the built-in ~120-destination list instead.
+regions = []               # e.g. ["north-america", "asia", "europe"]; empty = all
+trip_lengths_per_dest = 1  # sample 1 representative length per destination
+origins = ["YVR"]          # wide mode uses fewer origins to control budget

@@ -1,0 +1,166 @@
+"""Scan orchestration: build a bounded query plan, execute it politely
+(and concurrently), filter results against schedule rules."""
+
+from __future__ import annotations
+
+import random
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Callable
+
+from .config import Config
+from .destinations import Destination
+from .providers.base import FareResult, FlightProvider, ProviderError, RateLimitedError
+from .schedule import TripRules, pick_lengths, resolve_rules, trip_allowed
+
+RATE_LIMIT_RETRIES = 3
+COOLDOWN_INITIAL_S = 60.0
+COOLDOWN_MAX_S = 300.0
+
+
+class _Cooldown:
+    """Shared brake: a 429 on any worker pauses all workers, with the pause
+    doubling on repeated trips and resetting after a success."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._until = 0.0
+        self._penalty = COOLDOWN_INITIAL_S
+
+    def wait(self, sleep) -> None:
+        while True:
+            with self._lock:
+                remaining = self._until - time.monotonic()
+            if remaining <= 0:
+                return
+            sleep(min(remaining, 5.0))
+
+    def trip(self) -> float:
+        with self._lock:
+            penalty = self._penalty
+            self._until = max(self._until, time.monotonic() + penalty)
+            self._penalty = min(self._penalty * 2, COOLDOWN_MAX_S)
+            return penalty
+
+    def clear(self) -> None:
+        with self._lock:
+            self._penalty = COOLDOWN_INITIAL_S
+
+
+@dataclass(frozen=True)
+class Query:
+    origin: str
+    dest: Destination
+    trip_length: int
+    rules: TripRules
+
+    @property
+    def label(self) -> str:
+        return f"{self.origin}->{self.dest.code} {self.trip_length}d"
+
+
+@dataclass(frozen=True)
+class ScanFare:
+    query: Query
+    fare: FareResult
+
+
+@dataclass
+class ScanOutcome:
+    mode: str
+    fares: list[ScanFare] = field(default_factory=list)
+    failures: list[tuple[Query, str]] = field(default_factory=list)
+    queries_planned: int = 0
+    queries_run: int = 0
+
+
+def build_query_plan(
+    cfg: Config,
+    destinations: list[Destination],
+    origins: list[str],
+    today: date | None = None,
+    lengths_limit: int = 3,
+) -> list[Query]:
+    today = today or date.today()
+    plan: list[Query] = []
+    for dest in destinations:
+        rules = resolve_rules(cfg, dest.cfg, dest.haul, today)
+        for length in pick_lengths(rules.length_min, rules.length_max, limit=lengths_limit):
+            for origin in origins:
+                plan.append(Query(origin=origin, dest=dest, trip_length=length, rules=rules))
+    return plan
+
+
+def run_scan(
+    cfg: Config,
+    plan: list[Query],
+    provider: FlightProvider,
+    mode: str = "curated",
+    on_progress: Callable[[Query, int, str], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> ScanOutcome:
+    """Execute the plan across cfg.scan.workers threads.
+
+    The provider must be thread-safe (FliProvider is: fli keeps one HTTP
+    session per thread and a global 10 req/s token bucket; CachedProvider's
+    hit flag is thread-local). Each worker thread additionally jitter-sleeps
+    between its own network calls so traffic stays organic-looking.
+    """
+    outcome = ScanOutcome(mode=mode, queries_planned=len(plan))
+    delay = cfg.scan.delay_seconds
+    lock = threading.Lock()
+    tls = threading.local()
+    cooldown = _Cooldown()
+
+    def worker(q: Query) -> tuple[Query, list[FareResult] | None, str | None]:
+        last_err = "rate limited"
+        for _attempt in range(RATE_LIMIT_RETRIES):
+            cooldown.wait(sleep)
+            # sleep between this thread's consecutive network calls, not before
+            # its first, and not after a cache hit
+            if getattr(tls, "made_call", False) and not getattr(provider, "last_was_hit", False):
+                sleep(random.uniform(delay.min, delay.max))
+            tls.made_call = True
+            try:
+                fares = provider.search_date_grid(
+                    q.origin, q.dest.code, q.rules.window_start, q.rules.window_end, q.trip_length
+                )
+            except RateLimitedError as e:
+                last_err = str(e)
+                cooldown.trip()
+                continue
+            except ProviderError as e:
+                return q, None, str(e)
+            cooldown.clear()
+            return q, fares, None
+        return q, None, f"{last_err} ({RATE_LIMIT_RETRIES} attempts)"
+
+    def record(q: Query, fares: list[FareResult] | None, err: str | None) -> None:
+        with lock:
+            outcome.queries_run += 1
+            if err is not None:
+                outcome.failures.append((q, err))
+                if on_progress:
+                    on_progress(q, 0, "failed")
+                return
+            valid = [f for f in fares if trip_allowed(f.depart_date, q.trip_length, q.rules)]
+            valid.sort(key=lambda f: f.price)
+            kept = valid[: cfg.scan.keep_per_query]
+            outcome.fares.extend(ScanFare(query=q, fare=f) for f in kept)
+            if on_progress:
+                on_progress(q, len(kept), "ok")
+
+    workers = min(cfg.scan.workers, len(plan)) or 1
+    if workers == 1:
+        for q in plan:
+            record(*worker(q))
+        return outcome
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futures = [ex.submit(worker, q) for q in plan]
+        for fut in as_completed(futures):
+            record(*fut.result())
+    return outcome

@@ -1,0 +1,771 @@
+# Built-in destination list for `deals scan --wide`.
+# haul is judged from the Pacific Northwest (YVR/YXX/SEA).
+# Filter by region via config [wide].regions.
+
+[[dest]]
+code = "LAX"
+name = "Los Angeles"
+region = "north-america"
+haul = "short"
+
+[[dest]]
+code = "SFO"
+name = "San Francisco"
+region = "north-america"
+haul = "short"
+
+[[dest]]
+code = "SAN"
+name = "San Diego"
+region = "north-america"
+haul = "short"
+
+[[dest]]
+code = "LAS"
+name = "Las Vegas"
+region = "north-america"
+haul = "short"
+
+[[dest]]
+code = "PHX"
+name = "Phoenix"
+region = "north-america"
+haul = "short"
+
+[[dest]]
+code = "PDX"
+name = "Portland"
+region = "north-america"
+haul = "short"
+
+[[dest]]
+code = "SLC"
+name = "Salt Lake City"
+region = "north-america"
+haul = "short"
+
+[[dest]]
+code = "DEN"
+name = "Denver"
+region = "north-america"
+haul = "short"
+
+[[dest]]
+code = "YYC"
+name = "Calgary"
+region = "north-america"
+haul = "short"
+
+[[dest]]
+code = "YEG"
+name = "Edmonton"
+region = "north-america"
+haul = "short"
+
+[[dest]]
+code = "SMF"
+name = "Sacramento"
+region = "north-america"
+haul = "short"
+
+[[dest]]
+code = "YYZ"
+name = "Toronto"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "YUL"
+name = "Montreal"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "YOW"
+name = "Ottawa"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "YHZ"
+name = "Halifax"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "ORD"
+name = "Chicago"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "MSP"
+name = "Minneapolis"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "DFW"
+name = "Dallas"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "AUS"
+name = "Austin"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "IAH"
+name = "Houston"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "ATL"
+name = "Atlanta"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "MSY"
+name = "New Orleans"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "MIA"
+name = "Miami"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "MCO"
+name = "Orlando"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "TPA"
+name = "Tampa"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "JFK"
+name = "New York"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "BOS"
+name = "Boston"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "PHL"
+name = "Philadelphia"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "DCA"
+name = "Washington DC"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "CLT"
+name = "Charlotte"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "BNA"
+name = "Nashville"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "ANC"
+name = "Anchorage"
+region = "north-america"
+haul = "medium"
+
+[[dest]]
+code = "HNL"
+name = "Honolulu"
+region = "hawaii"
+haul = "medium"
+
+[[dest]]
+code = "OGG"
+name = "Maui"
+region = "hawaii"
+haul = "medium"
+
+[[dest]]
+code = "KOA"
+name = "Kona"
+region = "hawaii"
+haul = "medium"
+
+[[dest]]
+code = "LIH"
+name = "Kauai"
+region = "hawaii"
+haul = "medium"
+
+[[dest]]
+code = "MEX"
+name = "Mexico City"
+region = "mexico-central-america"
+haul = "medium"
+
+[[dest]]
+code = "GDL"
+name = "Guadalajara"
+region = "mexico-central-america"
+haul = "medium"
+
+[[dest]]
+code = "CUN"
+name = "Cancún"
+region = "mexico-central-america"
+haul = "medium"
+
+[[dest]]
+code = "PVR"
+name = "Puerto Vallarta"
+region = "mexico-central-america"
+haul = "medium"
+
+[[dest]]
+code = "SJD"
+name = "Cabo San Lucas"
+region = "mexico-central-america"
+haul = "medium"
+
+[[dest]]
+code = "ZIH"
+name = "Zihuatanejo"
+region = "mexico-central-america"
+haul = "medium"
+
+[[dest]]
+code = "OAX"
+name = "Oaxaca"
+region = "mexico-central-america"
+haul = "medium"
+
+[[dest]]
+code = "MID"
+name = "Mérida"
+region = "mexico-central-america"
+haul = "medium"
+
+[[dest]]
+code = "SJO"
+name = "San José (Costa Rica)"
+region = "mexico-central-america"
+haul = "medium"
+
+[[dest]]
+code = "LIR"
+name = "Liberia (Costa Rica)"
+region = "mexico-central-america"
+haul = "medium"
+
+[[dest]]
+code = "PTY"
+name = "Panama City"
+region = "mexico-central-america"
+haul = "medium"
+
+[[dest]]
+code = "GUA"
+name = "Guatemala City"
+region = "mexico-central-america"
+haul = "medium"
+
+[[dest]]
+code = "BZE"
+name = "Belize City"
+region = "mexico-central-america"
+haul = "medium"
+
+[[dest]]
+code = "SJU"
+name = "San Juan"
+region = "caribbean"
+haul = "medium"
+
+[[dest]]
+code = "MBJ"
+name = "Montego Bay"
+region = "caribbean"
+haul = "medium"
+
+[[dest]]
+code = "PUJ"
+name = "Punta Cana"
+region = "caribbean"
+haul = "medium"
+
+[[dest]]
+code = "NAS"
+name = "Nassau"
+region = "caribbean"
+haul = "medium"
+
+[[dest]]
+code = "AUA"
+name = "Aruba"
+region = "caribbean"
+haul = "medium"
+
+[[dest]]
+code = "CUR"
+name = "Curaçao"
+region = "caribbean"
+haul = "medium"
+
+[[dest]]
+code = "BGI"
+name = "Barbados"
+region = "caribbean"
+haul = "medium"
+
+[[dest]]
+code = "GRU"
+name = "São Paulo"
+region = "south-america"
+haul = "long"
+
+[[dest]]
+code = "GIG"
+name = "Rio de Janeiro"
+region = "south-america"
+haul = "long"
+
+[[dest]]
+code = "EZE"
+name = "Buenos Aires"
+region = "south-america"
+haul = "long"
+
+[[dest]]
+code = "SCL"
+name = "Santiago"
+region = "south-america"
+haul = "long"
+
+[[dest]]
+code = "LIM"
+name = "Lima"
+region = "south-america"
+haul = "long"
+
+[[dest]]
+code = "BOG"
+name = "Bogotá"
+region = "south-america"
+haul = "long"
+
+[[dest]]
+code = "UIO"
+name = "Quito"
+region = "south-america"
+haul = "long"
+
+[[dest]]
+code = "CTG"
+name = "Cartagena"
+region = "south-america"
+haul = "long"
+
+[[dest]]
+code = "LHR"
+name = "London"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "CDG"
+name = "Paris"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "AMS"
+name = "Amsterdam"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "FRA"
+name = "Frankfurt"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "MUC"
+name = "Munich"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "ZRH"
+name = "Zurich"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "GVA"
+name = "Geneva"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "VIE"
+name = "Vienna"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "PRG"
+name = "Prague"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "BUD"
+name = "Budapest"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "WAW"
+name = "Warsaw"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "CPH"
+name = "Copenhagen"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "OSL"
+name = "Oslo"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "ARN"
+name = "Stockholm"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "HEL"
+name = "Helsinki"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "KEF"
+name = "Reykjavik"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "DUB"
+name = "Dublin"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "EDI"
+name = "Edinburgh"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "BCN"
+name = "Barcelona"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "MAD"
+name = "Madrid"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "LIS"
+name = "Lisbon"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "OPO"
+name = "Porto"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "FCO"
+name = "Rome"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "MXP"
+name = "Milan"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "VCE"
+name = "Venice"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "NAP"
+name = "Naples"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "ATH"
+name = "Athens"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "IST"
+name = "Istanbul"
+region = "europe"
+haul = "long"
+
+[[dest]]
+code = "NRT"
+name = "Tokyo"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "KIX"
+name = "Osaka"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "CTS"
+name = "Sapporo"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "ICN"
+name = "Seoul"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "TPE"
+name = "Taipei"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "HKG"
+name = "Hong Kong"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "PVG"
+name = "Shanghai"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "BKK"
+name = "Bangkok"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "CNX"
+name = "Chiang Mai"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "SGN"
+name = "Ho Chi Minh City"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "HAN"
+name = "Hanoi"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "DAD"
+name = "Da Nang"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "SIN"
+name = "Singapore"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "KUL"
+name = "Kuala Lumpur"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "CGK"
+name = "Jakarta"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "DPS"
+name = "Bali"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "MNL"
+name = "Manila"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "CEB"
+name = "Cebu"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "DEL"
+name = "Delhi"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "BOM"
+name = "Mumbai"
+region = "asia"
+haul = "long"
+
+[[dest]]
+code = "SYD"
+name = "Sydney"
+region = "oceania"
+haul = "long"
+
+[[dest]]
+code = "MEL"
+name = "Melbourne"
+region = "oceania"
+haul = "long"
+
+[[dest]]
+code = "BNE"
+name = "Brisbane"
+region = "oceania"
+haul = "long"
+
+[[dest]]
+code = "AKL"
+name = "Auckland"
+region = "oceania"
+haul = "long"
+
+[[dest]]
+code = "ZQN"
+name = "Queenstown"
+region = "oceania"
+haul = "long"
+
+[[dest]]
+code = "NAN"
+name = "Fiji"
+region = "oceania"
+haul = "long"
+
+[[dest]]
+code = "PPT"
+name = "Tahiti"
+region = "oceania"
+haul = "long"
+
+[[dest]]
+code = "DXB"
+name = "Dubai"
+region = "africa-middle-east"
+haul = "long"
+
+[[dest]]
+code = "DOH"
+name = "Doha"
+region = "africa-middle-east"
+haul = "long"
+
+[[dest]]
+code = "TLV"
+name = "Tel Aviv"
+region = "africa-middle-east"
+haul = "long"
+
+[[dest]]
+code = "CAI"
+name = "Cairo"
+region = "africa-middle-east"
+haul = "long"
+
+[[dest]]
+code = "CMN"
+name = "Casablanca"
+region = "africa-middle-east"
+haul = "long"
+
+[[dest]]
+code = "RAK"
+name = "Marrakesh"
+region = "africa-middle-east"
+haul = "long"
+
+[[dest]]
+code = "JNB"
+name = "Johannesburg"
+region = "africa-middle-east"
+haul = "long"
+
+[[dest]]
+code = "CPT"
+name = "Cape Town"
+region = "africa-middle-east"
+haul = "long"
+
+[[dest]]
+code = "NBO"
+name = "Nairobi"
+region = "africa-middle-east"
+haul = "long"

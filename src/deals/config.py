@@ -1,0 +1,228 @@
+"""Load and validate config.toml into typed models."""
+
+from __future__ import annotations
+
+import tomllib
+from datetime import date
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+WEEKDAY_NAMES = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
+HAUL_CLASSES = ("short", "medium", "long")
+
+
+def _parse_weekdays(names: list[str]) -> list[str]:
+    for n in names:
+        if n.lower() not in WEEKDAY_NAMES:
+            raise ValueError(f"unknown weekday {n!r}; use {'/'.join(WEEKDAY_NAMES)}")
+    return [n.lower() for n in names]
+
+
+class TripLength(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    min: int = Field(ge=1, le=60)
+    max: int = Field(ge=1, le=60)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "TripLength":
+        if self.min > self.max:
+            raise ValueError(f"trip_length min {self.min} > max {self.max}")
+        return self
+
+
+class BlackoutRange(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    start: date = Field(alias="from")
+    end: date = Field(alias="to")
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "BlackoutRange":
+        if self.start > self.end:
+            raise ValueError(f"blackout from {self.start} is after to {self.end}")
+        return self
+
+
+class GeneralCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    currency: str = "CAD"
+    country: str = "CA"
+    horizon_days: int = Field(default=120, ge=14, le=300)
+    lead_days: int = Field(default=7, ge=0, le=60)
+    data_dir: str = "var"
+
+
+class OriginsCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    airports: list[str] = Field(min_length=1)
+    default: list[str] = []
+
+    @field_validator("airports", "default")
+    @classmethod
+    def _iata(cls, v: list[str]) -> list[str]:
+        for code in v:
+            if len(code) != 3 or not code.isalpha() or not code.isupper():
+                raise ValueError(f"{code!r} is not a 3-letter IATA code")
+        return v
+
+    @model_validator(mode="after")
+    def _default_subset(self) -> "OriginsCfg":
+        unknown = set(self.default) - set(self.airports)
+        if unknown:
+            raise ValueError(f"origins.default contains airports not in origins.airports: {sorted(unknown)}")
+        if not self.default:
+            self.default = list(self.airports)
+        return self
+
+
+class ScheduleCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    departure_weekdays: list[str] = []  # empty = any day
+    return_weekdays: list[str] = []
+    blackout: list[BlackoutRange] = []
+    trip_length: dict[str, TripLength]
+
+    _wd = field_validator("departure_weekdays", "return_weekdays")(_parse_weekdays)
+
+    @field_validator("trip_length")
+    @classmethod
+    def _hauls(cls, v: dict[str, TripLength]) -> dict[str, TripLength]:
+        unknown = set(v) - set(HAUL_CLASSES)
+        if unknown:
+            raise ValueError(f"trip_length keys must be one of {HAUL_CLASSES}, got {sorted(unknown)}")
+        missing = set(HAUL_CLASSES) - set(v)
+        if missing:
+            raise ValueError(f"trip_length missing haul classes: {sorted(missing)}")
+        return v
+
+
+class ThresholdsCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    max_price: dict[str, float] = {}
+    below_median_pct: float = Field(default=25, ge=1, le=90)
+    min_history_points: int = Field(default=5, ge=2)
+
+    @field_validator("max_price")
+    @classmethod
+    def _hauls(cls, v: dict[str, float]) -> dict[str, float]:
+        unknown = set(v) - set(HAUL_CLASSES)
+        if unknown:
+            raise ValueError(f"max_price keys must be one of {HAUL_CLASSES}, got {sorted(unknown)}")
+        return v
+
+
+class DelayRange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    min: float = Field(ge=0)
+    max: float = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "DelayRange":
+        if self.min > self.max:
+            raise ValueError("delay_seconds min > max")
+        return self
+
+
+class ScanCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    delay_seconds: DelayRange = DelayRange(min=0.8, max=2.0)
+    cache_ttl_hours: float = Field(default=6, ge=0)
+    max_queries: int = Field(default=250, ge=1)
+    keep_per_query: int = Field(default=2, ge=1, le=10)
+    # concurrent query threads; fli rate-limits globally at 10 req/s regardless
+    workers: int = Field(default=4, ge=1, le=8)
+
+
+class DestinationCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str
+    name: str
+    haul: str | None = None
+    trip_length: TripLength | None = None
+    departure_weekdays: list[str] | None = None
+
+    @field_validator("code")
+    @classmethod
+    def _iata(cls, v: str) -> str:
+        if len(v) != 3 or not v.isalpha() or not v.isupper():
+            raise ValueError(f"{v!r} is not a 3-letter IATA code")
+        return v
+
+    @field_validator("haul")
+    @classmethod
+    def _haul(cls, v: str | None) -> str | None:
+        if v is not None and v not in HAUL_CLASSES:
+            raise ValueError(f"haul must be one of {HAUL_CLASSES}, got {v!r}")
+        return v
+
+    @field_validator("departure_weekdays")
+    @classmethod
+    def _wd(cls, v: list[str] | None) -> list[str] | None:
+        return None if v is None else _parse_weekdays(v)
+
+
+class DestinationsCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    curated: list[DestinationCfg] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique(self) -> "DestinationsCfg":
+        codes = [d.code for d in self.curated]
+        dupes = {c for c in codes if codes.count(c) > 1}
+        if dupes:
+            raise ValueError(f"duplicate curated destinations: {sorted(dupes)}")
+        return self
+
+
+class NotifyCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # Telegram: token from @BotFather, chat id from api.telegram.org/bot<t>/getUpdates.
+    # Env vars TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID override (preferred for the token).
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    # Re-notify an already-seen deal only if its price drops by at least this %:
+    renotify_drop_pct: float = Field(default=5.0, ge=0, le=90)
+    # At most this many deals detailed per notification (the rest are counted):
+    max_lines: int = Field(default=8, ge=1, le=25)
+
+
+class WideCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    regions: list[str] = []  # empty = all regions
+    trip_lengths_per_dest: int = Field(default=1, ge=1, le=3)
+    origins: list[str] = []  # empty = origins.default
+
+
+class Config(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    general: GeneralCfg = GeneralCfg()
+    origins: OriginsCfg
+    schedule: ScheduleCfg
+    thresholds: ThresholdsCfg = ThresholdsCfg()
+    scan: ScanCfg = ScanCfg()
+    destinations: DestinationsCfg
+    wide: WideCfg = WideCfg()
+    notify: NotifyCfg = NotifyCfg()
+
+    @model_validator(mode="after")
+    def _wide_origins_known(self) -> "Config":
+        unknown = set(self.wide.origins) - set(self.origins.airports)
+        if unknown:
+            raise ValueError(f"wide.origins contains airports not in origins.airports: {sorted(unknown)}")
+        return self
+
+    def data_dir(self, config_path: Path) -> Path:
+        d = Path(self.general.data_dir)
+        return d if d.is_absolute() else config_path.parent / d
+
+
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config.toml"
+
+
+def load_config(path: Path | None = None) -> tuple[Config, Path]:
+    path = path or DEFAULT_CONFIG_PATH
+    if not path.exists():
+        raise FileNotFoundError(f"config file not found: {path}")
+    with path.open("rb") as f:
+        raw = tomllib.load(f)
+    return Config.model_validate(raw), path

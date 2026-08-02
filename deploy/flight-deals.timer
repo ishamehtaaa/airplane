@@ -1,0 +1,13 @@
+# Runs the scan 6x/day between 06:00 and 23:00 (server-local time), with up to
+# 15 min of random delay so the traffic pattern isn't clockwork.
+
+[Unit]
+Description=Scan for flight deals throughout the day
+
+[Timer]
+OnCalendar=*-*-* 06,09,12,15,18,21:00
+RandomizedDelaySec=900
+Persistent=true
+
+[Install]
+WantedBy=timers.target

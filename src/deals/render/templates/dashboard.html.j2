@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flight Deals</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page:           #f9f9f7;
+    --surface-1:      #fcfcfb;
+    --text-primary:   #0b0b0b;
+    --text-secondary: #52514e;
+    --muted:          #898781;
+    --grid:           #e1e0d9;
+    --border:         rgba(11,11,11,0.10);
+    --series-1:       #2a78d6;
+    --status-good:    #0ca30c;
+    --good-text:      #006300;
+    --bad-text:       #a03030;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page:           #0d0d0d;
+      --surface-1:      #1a1a19;
+      --text-primary:   #ffffff;
+      --text-secondary: #c3c2b7;
+      --muted:          #898781;
+      --grid:           #2c2c2a;
+      --border:         rgba(255,255,255,0.10);
+      --series-1:       #3987e5;
+      --status-good:    #0ca30c;
+      --good-text:      #0ca30c;
+      --bad-text:       #e66767;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px;
+    background: var(--page); color: var(--text-primary);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px; line-height: 1.45;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--text-secondary); margin: 0 0 20px; }
+  .tiles { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+  .tile {
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 8px; padding: 12px 16px; min-width: 150px;
+  }
+  .tile .label { color: var(--muted); font-size: 12px; }
+  .tile .value { font-size: 24px; font-weight: 600; margin-top: 2px; }
+  .tile .detail { color: var(--text-secondary); font-size: 12px; margin-top: 2px; }
+  .tablewrap {
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 8px; overflow-x: auto;
+  }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { padding: 8px 12px; text-align: left; white-space: nowrap; }
+  th {
+    color: var(--muted); font-size: 12px; font-weight: 500;
+    border-bottom: 1px solid var(--grid); cursor: pointer; user-select: none;
+  }
+  th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tbody tr { border-bottom: 1px solid var(--grid); }
+  tbody tr:last-child { border-bottom: none; }
+  tbody tr:hover { background: color-mix(in srgb, var(--series-1) 6%, transparent); }
+  .badge {
+    display: inline-block; background: var(--status-good); color: #fff;
+    font-size: 11px; font-weight: 600; border-radius: 4px; padding: 1px 6px;
+  }
+  .good { color: var(--good-text); }
+  .bad { color: var(--bad-text); }
+  .dim { color: var(--muted); }
+  a { color: var(--series-1); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .links a { margin-right: 8px; font-size: 12px; }
+  .costco { color: var(--text-secondary); }
+  footer { color: var(--muted); font-size: 12px; margin-top: 16px; }
+  th .arrow { font-size: 10px; }
+</style>
+</head>
+<body>
+<h1>Flight Deals</h1>
+<p class="sub">Scanned {{ meta.scanned_at }} · {{ meta.mode }} mode · {{ meta.queries }} queries{% if meta.failures %} · <span class="bad">{{ meta.failures }} failed</span>{% endif %}</p>
+
+<div class="tiles">
+  <div class="tile">
+    <div class="label">Deals found</div>
+    <div class="value">{{ meta.n_deals }}</div>
+    <div class="detail">of {{ meta.n_fares }} fares kept</div>
+  </div>
+  {% if meta.best_deal %}
+  <div class="tile">
+    <div class="label">Best deal</div>
+    <div class="value">{{ meta.best_deal.price }}</div>
+    <div class="detail">{{ meta.best_deal.dest_name }} · {{ meta.best_deal.length }} days</div>
+  </div>
+  {% endif %}
+  {% if meta.cheapest %}
+  <div class="tile">
+    <div class="label">Cheapest fare</div>
+    <div class="value">{{ meta.cheapest.price }}</div>
+    <div class="detail">{{ meta.cheapest.dest_name }} · {{ meta.cheapest.dates }}</div>
+  </div>
+  {% endif %}
+</div>
+
+<div class="tablewrap">
+<table id="deals">
+  <thead>
+    <tr>
+      <th data-k="dest">Destination</th>
+      <th data-k="route">Route</th>
+      <th data-k="dates">Dates</th>
+      <th data-k="len" class="num">Days</th>
+      <th data-k="price" class="num">Price</th>
+      <th data-k="vsmed" class="num">vs median</th>
+      <th data-k="perday" class="num">$/day</th>
+      <th>Trend</th>
+      <th>Book</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <td>{{ r.dest_name }}</td>
+      <td class="dim">{{ r.route }}</td>
+      <td data-v="{{ loop.index }}">{{ r.dates }}</td>
+      <td class="num" data-v="{{ r.length }}">{{ r.length }}</td>
+      <td class="num" data-v="{{ r.price_num }}">{{ r.price }}</td>
+      <td class="num" data-v="{{ r.vs_median if r.vs_median is not none else -999 }}">
+        {%- if r.vs_median is none -%}<span class="dim">–</span>
+        {%- elif r.vs_median >= 0 -%}<span class="good">{{ "%.0f" | format(r.vs_median) }}% below</span>
+        {%- else -%}<span class="bad">{{ "%.0f" | format(-r.vs_median) }}% above</span>
+        {%- endif -%}
+      </td>
+      <td class="num" data-v="{{ r.per_day_num }}">{{ r.per_day }}</td>
+      <td>{% if r.spark %}{{ r.spark }}{% else %}<span class="dim">–</span>{% endif %}</td>
+      <td class="links">
+        <a href="{{ r.google_link }}" target="_blank" rel="noopener">Google Flights ↗</a>
+        {%- if r.costco_link %}
+        <a class="costco" href="{{ r.costco_link }}" target="_blank" rel="noopener"
+           title="Costco Travel packages {{ r.costco_market }} — search manually (best-effort link)">Costco ↗</a>
+        {%- endif %}
+      </td>
+      <td>{% if r.is_deal %}<span class="badge">✓ DEAL</span>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+<footer>
+  Prices in {{ meta.currency }} unless labeled otherwise. Trend = cheapest observed price per scan (last 90 days), hover points for values.
+  Costco links are landing pages for a manual search — Costco Travel has no deep-linkable flight search.
+</footer>
+
+<script>
+  // Column sorting: click a header to sort by its data-v (numeric when present).
+  const table = document.getElementById('deals');
+  table.querySelectorAll('th[data-k]').forEach((th, i) => {
+    let dir = 1;
+    th.addEventListener('click', () => {
+      const tbody = table.tBodies[0];
+      const rows = [...tbody.rows];
+      rows.sort((a, b) => {
+        const av = a.cells[i].dataset.v ?? a.cells[i].textContent.trim();
+        const bv = b.cells[i].dataset.v ?? b.cells[i].textContent.trim();
+        const an = parseFloat(av), bn = parseFloat(bv);
+        const cmp = (!isNaN(an) && !isNaN(bn)) ? an - bn : String(av).localeCompare(String(bv));
+        return dir * cmp;
+      });
+      dir = -dir;
+      table.querySelectorAll('th .arrow').forEach(el => el.remove());
+      th.insertAdjacentHTML('beforeend', `<span class="arrow"> ${dir === -1 ? '▲' : '▼'}</span>`);
+      rows.forEach(r => tbody.appendChild(r));
+    });
+  });
+</script>
+</body>
+</html>

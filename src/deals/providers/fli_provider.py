@@ -1,0 +1,103 @@
+"""Google Flights via the `fli` library (pip package `flights`).
+
+This is the ONLY module allowed to import fli. Everything it returns is
+normalized into FareResult so the rest of the app never sees fli types.
+"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from decimal import Decimal
+
+from fli.models import (
+    Airport,
+    DateSearchFilters,
+    FlightSegment,
+    PassengerInfo,
+    TripType,
+)
+from fli.search import SearchDates
+from fli.search.exceptions import SearchHTTPError
+
+from .base import FareResult, ProviderError, RateLimitedError
+
+# fli refuses searches further out than this (Google Flights limit).
+MAX_DAYS_AHEAD = 305
+
+
+class FliProvider:
+    name = "fli"
+
+    def __init__(self, currency: str = "CAD", country: str = "CA") -> None:
+        self.currency = currency
+        self.country = country
+        self._client = SearchDates()
+
+    def _airport(self, code: str) -> Airport:
+        try:
+            return Airport[code]
+        except KeyError:
+            raise ProviderError(f"airport {code!r} not known to Google Flights") from None
+
+    def search_date_grid(
+        self,
+        origin: str,
+        dest: str,
+        window_start: date,
+        window_end: date,
+        trip_length_days: int,
+    ) -> list[FareResult]:
+        max_end = date.today() + timedelta(days=MAX_DAYS_AHEAD - trip_length_days - 1)
+        window_end = min(window_end, max_end)
+        if window_end < window_start:
+            return []
+
+        origin_ap = self._airport(origin)
+        dest_ap = self._airport(dest)
+        filters = DateSearchFilters(
+            trip_type=TripType.ROUND_TRIP,
+            passenger_info=PassengerInfo(adults=1),
+            flight_segments=[
+                FlightSegment(
+                    departure_airport=[[origin_ap, 0]],
+                    arrival_airport=[[dest_ap, 0]],
+                    travel_date=window_start.isoformat(),
+                ),
+                FlightSegment(
+                    departure_airport=[[dest_ap, 0]],
+                    arrival_airport=[[origin_ap, 0]],
+                    travel_date=(window_start + timedelta(days=trip_length_days)).isoformat(),
+                ),
+            ],
+            from_date=window_start.isoformat(),
+            to_date=window_end.isoformat(),
+            duration=trip_length_days,
+        )
+
+        try:
+            points = self._client.search(
+                filters, currency=self.currency, country=self.country
+            )
+        except SearchHTTPError as e:
+            if e.status_code == 429:
+                raise RateLimitedError(f"{origin}->{dest} ({trip_length_days}d): rate limited") from e
+            raise ProviderError(f"{origin}->{dest} ({trip_length_days}d): {e}") from e
+        except Exception as e:  # fli raises a zoo of exception types; contain them all
+            raise ProviderError(f"{origin}->{dest} ({trip_length_days}d): {e}") from e
+
+        results: list[FareResult] = []
+        for dp in points or []:
+            depart_dt, return_dt = dp.date  # round-trip grid: (depart, return) datetimes
+            if dp.price is None or dp.price <= 0:
+                continue
+            results.append(
+                FareResult(
+                    origin=origin,
+                    dest=dest,
+                    depart_date=depart_dt.date(),
+                    return_date=return_dt.date(),
+                    price=Decimal(str(dp.price)),
+                    currency=self.currency,
+                )
+            )
+        return results

@@ -1,0 +1,25 @@
+# User-level systemd unit: one scan + notify run.
+# Install (as your user on the server, no root needed):
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/flight-deals.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now flight-deals.timer
+#   loginctl enable-linger $USER     # keep user units running when logged out
+# Logs: journalctl --user -u flight-deals.service -f
+
+[Unit]
+Description=Flight deals scan + push notifications
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Adjust if the repo lives elsewhere on the server:
+WorkingDirectory=%h/airplane
+# --no-cache: scheduled runs should always fetch fresh prices
+ExecStart=/usr/bin/env uv run deals scan --notify --no-cache
+# Put secrets here instead of config.toml if you prefer:
+#   Environment=TELEGRAM_BOT_TOKEN=123456:ABC...
+#   Environment=TELEGRAM_CHAT_ID=123456789
+TimeoutStartSec=30min
+Nice=10
