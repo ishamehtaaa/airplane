@@ -251,12 +251,16 @@ def watch(
     from_hour: int = typer.Option(6, help="No scans before this local hour"),
     to_hour: int = typer.Option(23, help="No scans at/after this local hour"),
     wide_every: int = typer.Option(0, help="Every Nth scan is a wide sweep (0 = never)"),
+    serve: int = typer.Option(0, "--serve", help="Serve the dashboard over HTTP on this port (0 = off)"),
 ) -> None:
     """Run forever: scan + notify on a schedule. Designed for a container.
 
     Plain-line logging (no progress bars), config reloaded before every scan,
     always fresh prices (no response cache).
     """
+    if serve:
+        cfg, cfg_path = _load(config_path)
+        _start_dashboard_server(cfg.data_dir(cfg_path), serve)
     n = 0
     while True:
         cfg, cfg_path = _load(config_path)  # reload so config edits apply live
@@ -274,6 +278,35 @@ def watch(
         time.sleep(wait)
 
 
+def _start_dashboard_server(var_dir: Path, port: int) -> None:
+    """Serve ONLY the dashboard page — never the db or cache files beside it."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.split("?")[0] not in ("/", "/dashboard.html", "/index.html"):
+                self.send_error(404)
+                return
+            page = var_dir / "dashboard.html"
+            if not page.exists():
+                self.send_error(503, "no scan recorded yet")
+                return
+            body = page.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):  # journald doesn't need per-hit lines
+            pass
+
+    httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True, name="dashboard-http").start()
+    print(f"[watch] dashboard being served on port {port}", flush=True)
+
+
 def _watch_scan_once(cfg: Config, cfg_path: Path, wide: bool) -> None:
     mode = "wide" if wide else "curated"
     origins = cfg.wide.origins if (wide and cfg.wide.origins) else cfg.origins.default
@@ -287,13 +320,14 @@ def _watch_scan_once(cfg: Config, cfg_path: Path, wide: bool) -> None:
     print(f"[scan] {mode}: {len(plan)} queries from {'/'.join(origins)}", flush=True)
     provider = _make_provider(cfg)  # no cache wrapper: scheduled runs want fresh prices
 
-    def on_progress(q, kept, status):
-        if status == "failed":
-            print(f"[scan] {q.label} failed", flush=True)
-
     started = datetime.now()
-    outcome = run_scan(cfg, plan, provider, mode=mode, on_progress=on_progress)
+    outcome = run_scan(cfg, plan, provider, mode=mode)
     finished = datetime.now()
+
+    for q, err in outcome.failures[:10]:
+        print(f"[scan] {q.label} failed: {err}", flush=True)
+    if len(outcome.failures) > 10:
+        print(f"[scan] …and {len(outcome.failures) - 10} more failures", flush=True)
 
     store = _open_store(cfg, cfg_path)
     _record_and_refresh(cfg, cfg_path, store, outcome, provider.name, started, finished)
@@ -319,15 +353,19 @@ def notify_test(config_path: Optional[Path] = CONFIG_OPT) -> None:
             "in config.toml \\[notify], or TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID env vars."
         )
         raise typer.Exit(1)
+    from datetime import date, timedelta
+
     results = send_alerts(
         cfg,
         [
             DealAlert(
-                dest_name="Test Deal",
+                dest_name="Test Deal (notifications work)",
                 route="YVR→TST",
-                dates="if you can read this, notifications work",
+                depart=date.today() + timedelta(days=30),
+                ret=date.today() + timedelta(days=35),
+                days=5,
                 price="C$0",
-                reason="test message from `deals notify-test`",
+                pct_below=None,
                 link="https://www.google.com/travel/flights",
             )
         ],
@@ -340,8 +378,6 @@ def notify_test(config_path: Optional[Path] = CONFIG_OPT) -> None:
 
 
 def _notify_new_deals(cfg: Config, store, outcome, baselines) -> None:
-    from decimal import Decimal
-
     from .links import fare_link
     from .notify import DealAlert, make_notifiers, send_alerts
     from .render.table import fmt_price
@@ -363,18 +399,15 @@ def _notify_new_deals(cfg: Config, store, outcome, baselines) -> None:
         cents = int(f.price * 100)
         if not store.is_new_deal(f.origin, f.dest, depart, ret, cents, cfg.notify.renotify_drop_pct):
             continue
-        if s.history_pct is not None and s.history_pct >= pct:
-            reason = f"{s.history_pct:.0f}% below your median"
-        else:
-            cap = cfg.thresholds.max_price.get(sf.query.dest.haul)
-            reason = f"under your {fmt_price(Decimal(str(cap)), f.currency)} cap"
         alerts.append(
             DealAlert(
                 dest_name=sf.query.dest.name,
                 route=f"{f.origin}→{f.dest}",
-                dates=f"{f.depart_date:%a %b %d} → {f.return_date:%a %b %d} ({f.trip_length}d)",
+                depart=f.depart_date,
+                ret=f.return_date,
+                days=f.trip_length,
                 price=fmt_price(f.price, f.currency),
-                reason=reason,
+                pct_below=s.history_pct if (s.history_pct is not None and s.history_pct >= pct) else None,
                 link=fare_link(f, cfg.general.country),
             )
         )

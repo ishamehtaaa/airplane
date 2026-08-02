@@ -52,7 +52,7 @@ workers = 8          # concurrent query threads (1-8; fli caps at 10 req/s globa
 telegram_bot_token = ""
 telegram_chat_id = ""
 renotify_drop_pct = 5   # re-alert a known deal only if it drops another 5%
-max_lines = 8           # deals detailed per push; the rest are summarized
+max_lines = 20          # deals per Telegram message (extras roll into follow-up messages)
 
 [destinations]
 # Your curated list — scanned by default. ~20-50 places you'd actually go.

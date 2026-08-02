@@ -83,6 +83,10 @@ docker compose logs -f flight-deals        # watch it work
 
 Price history lives in the `deals_data` volume; rebuilds never touch it.
 
+The container also serves the dashboard on port 8080 (`watch --serve 8080`):
+only `dashboard.html` is exposed — the db and cache stay private. Caddy proxies
+it at `deals.ishamehta.ca` (needs a DNS A record pointing at the VM).
+
 ## Caveats
 
 - `fli` rides Google's private API; if Google changes it, scans break until the

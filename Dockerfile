@@ -14,4 +14,4 @@ RUN uv sync --frozen --no-dev
 # Scan window is evaluated in local time — match the traveller, not UTC
 ENV TZ=America/Vancouver
 
-CMD ["uv", "run", "deals", "watch"]
+CMD ["uv", "run", "deals", "watch", "--serve", "8080"]

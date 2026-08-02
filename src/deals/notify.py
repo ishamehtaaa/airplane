@@ -7,23 +7,28 @@ don't want it sitting in the config file.
 
 from __future__ import annotations
 
+import html
 import os
 from dataclasses import dataclass
+from datetime import date
 
 import httpx
 
 from .config import Config
 
+# Telegram hard limit is 4096 chars/message; leave headroom for the title line.
+MAX_MESSAGE_CHARS = 3800
+
 
 @dataclass(frozen=True)
 class DealAlert:
-    """One notifiable deal, already formatted for humans."""
-
     dest_name: str
     route: str  # "YVR→NRT"
-    dates: str  # "Wed Nov 25 → Sat Dec 05 (10d)"
+    depart: date
+    ret: date
+    days: int
     price: str  # "C$959"
-    reason: str  # "under C$1200 cap" / "27% below median"
+    pct_below: float | None  # % below historical median, when that's why it's a deal
     link: str
 
 
@@ -34,22 +39,71 @@ class NotifyResult:
     detail: str = ""
 
 
-def build_digest(alerts: list[DealAlert], max_lines: int) -> tuple[str, str]:
-    """Returns (title, plain-text body)."""
-    if len(alerts) == 1:
-        a = alerts[0]
-        return (
-            f"✈️ {a.dest_name} {a.price}",
-            f"{a.route} · {a.dates}\n{a.reason}\n{a.link}",
-        )
-    title = f"✈️ {len(alerts)} new flight deals"
-    lines = [
-        f"{a.dest_name} {a.price} · {a.dates} · {a.reason}\n{a.link}"
-        for a in alerts[:max_lines]
-    ]
-    if len(alerts) > max_lines:
-        lines.append(f"…and {len(alerts) - max_lines} more on the dashboard")
-    return title, "\n\n".join(lines)
+def _dates(depart: date, ret: date) -> str:
+    if depart.month == ret.month:
+        return f"{depart:%b} {depart.day}–{ret.day}"
+    return f"{depart:%b} {depart.day} – {ret:%b} {ret.day}"
+
+
+def _deal_line(a: DealAlert) -> str:
+    line = (
+        f'<a href="{html.escape(a.link, quote=True)}">{_dates(a.depart, a.ret)}</a>'
+        f" · {a.days}d · <b>{html.escape(a.price)}</b>"
+    )
+    if a.pct_below is not None:
+        line += f" · {a.pct_below:.0f}%↓"
+    return line
+
+
+def _group_header(a: DealAlert) -> str:
+    return f"<b>{html.escape(a.dest_name)}</b> · {html.escape(a.route)}"
+
+
+def build_messages(alerts: list[DealAlert], per_message: int = 20) -> list[str]:
+    """Every deal, grouped by destination, split into Telegram-sized chunks.
+
+    Returns HTML-formatted message bodies (titles added per chunk).
+    """
+    if not alerts:
+        return []
+    ordered = sorted(alerts, key=lambda a: (a.dest_name, a.route, a.price))
+
+    bodies: list[str] = []
+    lines: list[str] = []
+    count = 0
+    last_header: str | None = None
+
+    def flush() -> None:
+        nonlocal lines, count, last_header
+        if lines:
+            bodies.append("\n".join(lines))
+        lines, count, last_header = [], 0, None
+
+    for a in ordered:
+        header = _group_header(a)
+        line = _deal_line(a)
+        needed = len(header) + len(line) + 2
+        if count >= per_message or (lines and _len(lines) + needed > MAX_MESSAGE_CHARS):
+            flush()
+        if header != last_header:
+            if lines:
+                lines.append("")  # blank line between destination groups
+            lines.append(header)
+            last_header = header
+        lines.append(line)
+        count += 1
+    flush()
+
+    n = len(bodies)
+    total = len(alerts)
+    title = f"✈️ {total} new flight deal{'s' if total != 1 else ''}"
+    if n == 1:
+        return [f"<b>{title}</b>\n\n{bodies[0]}"]
+    return [f"<b>{title} ({i + 1}/{n})</b>\n\n{b}" for i, b in enumerate(bodies)]
+
+
+def _len(lines: list[str]) -> int:
+    return sum(len(ln) + 1 for ln in lines)
 
 
 class TelegramNotifier:
@@ -59,13 +113,14 @@ class TelegramNotifier:
         self.token = token
         self.chat_id = chat_id
 
-    def send(self, title: str, body: str, click_url: str | None = None) -> NotifyResult:
+    def send(self, text: str) -> NotifyResult:
         try:
             r = httpx.post(
                 f"https://api.telegram.org/bot{self.token}/sendMessage",
                 json={
                     "chat_id": self.chat_id,
-                    "text": f"{title}\n\n{body}",
+                    "text": text,
+                    "parse_mode": "HTML",
                     "disable_web_page_preview": True,
                 },
                 timeout=15,
@@ -91,6 +146,9 @@ def send_alerts(cfg: Config, alerts: list[DealAlert]) -> list[NotifyResult]:
     if not alerts:
         return []
     notifiers = make_notifiers(cfg)
-    title, body = build_digest(alerts, cfg.notify.max_lines)
-    click = alerts[0].link if len(alerts) == 1 else None
-    return [n.send(title, body, click) for n in notifiers]
+    messages = build_messages(alerts, cfg.notify.max_lines)
+    results: list[NotifyResult] = []
+    for n in notifiers:
+        for m in messages:
+            results.append(n.send(m))
+    return results
