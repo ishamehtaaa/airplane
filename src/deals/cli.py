@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import random
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -501,14 +503,16 @@ def watch(
             write_dashboard(cfg, store, cfg.data_dir(cfg_path) / "dashboard.json")
         finally:
             store.close()
-        _start_dashboard_server(cfg.data_dir(cfg_path), serve)
+        _start_dashboard_server(config_path, cfg.data_dir(cfg_path), serve)
     n = 0
+    last_start: datetime | None = None
     while True:
         # reload so config edits apply live; a bad edit keeps the last-good config
         cfg, cfg_path = _reload_config(config_path, (cfg, cfg_path))
         now = datetime.now()
         if from_hour <= now.hour < to_hour:
             n += 1
+            last_start = now
             wide = wide_every > 0 and n % wide_every == 0
             try:
                 _watch_scan_once(cfg, cfg_path, wide=wide)
@@ -526,37 +530,152 @@ def watch(
         target = next_wake(datetime.now(), every_hours, from_hour, to_hour)
         wait = max((target - datetime.now()).total_seconds(), 60) + random.uniform(0, 600)
         print(f"[watch] next scan ~{target:%a %H:%M} +jitter", flush=True)
-        time.sleep(wait)
+        # a settings save from the website wakes us early, but never sooner
+        # than scan.min_gap_minutes after the last scan started
+        if _settings_saved.wait(wait):
+            _settings_saved.clear()
+            if last_start is not None:
+                gap = (last_start + timedelta(minutes=cfg.scan.min_gap_minutes) - datetime.now()).total_seconds()
+                if gap > 0:
+                    print(f"[watch] settings changed; scanning in {gap / 60:.0f}m", flush=True)
+                    time.sleep(gap)
 
 
-def _start_dashboard_server(var_dir: Path, port: int) -> None:
-    """Serve ONLY /data.json (read server-side by the website's flights page),
-    never the db or cache files beside it."""
-    import threading
+_settings_saved = threading.Event()  # set by the settings API; wakes the watch loop
+
+
+def _start_dashboard_server(config_path: Optional[Path], var_dir: Path, port: int) -> None:
+    """Internal-network API for the website (never proxied publicly):
+
+    GET /data.json          the dashboard data
+    GET /settings           your places, trips and limits (+ resolved hauls)
+    PUT /settings           validate and save them, rebuild data.json, scan soon
+    GET /airports?q=lisbon  airport lookup for adding places
+
+    PUT needs `Authorization: Bearer $FLIGHTS_SETTINGS_TOKEN` when that env var
+    is set on the scanner."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlsplit
+
+    from pydantic import ValidationError
+
+    from .config import editable_settings, save_settings
+    from .render.dashboard import write_dashboard
+
+    def settings_payload(cfg: Config, cfg_path: Path) -> dict:
+        from .geo import HaulResolver
+
+        store = _open_store(cfg, cfg_path)
+        try:
+            resolver = HaulResolver(store, cfg.hauls)
+            origin = cfg.origins.default[0]
+            hauls = {d.code: resolver.haul(origin, d.code, d.haul) for d in cfg.destinations.curated}
+            names = {}
+            for d in cfg.destinations.curated:
+                row = store.airport(d.code)
+                names[d.code] = None if row is None else f"{row['name']}, {row['country']}"
+        finally:
+            store.close()
+        return {
+            "settings": editable_settings(cfg),
+            "hauls": hauls,
+            "airports": names,
+            "origin": origin,
+            "currency": cfg.general.currency,
+        }
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path.split("?")[0] != "/data.json":
-                self.send_error(404)
-                return
-            page = var_dir / "dashboard.json"
-            if not page.exists():
-                self.send_error(503, "no scan recorded yet")
-                return
-            body = page.read_bytes()
-            self.send_response(200)
+        def _json(self, status: int, payload: object) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode()
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_GET(self):
+            url = urlsplit(self.path)
+            if url.path == "/data.json":
+                page = var_dir / "dashboard.json"
+                if not page.exists():
+                    self.send_error(503, "no scan recorded yet")
+                    return
+                body = page.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif url.path == "/settings":
+                cfg, cfg_path = load_config(config_path)
+                self._json(200, settings_payload(cfg, cfg_path))
+            elif url.path == "/airports":
+                q = parse_qs(url.query).get("q", [""])[0]
+                if len(q.strip()) < 2:
+                    self._json(200, [])
+                    return
+                cfg, cfg_path = load_config(config_path)
+                store = _open_store(cfg, cfg_path)
+                try:
+                    rows = [dict(r) for r in store.search_airports(q)]
+                finally:
+                    store.close()
+                self._json(200, rows)
+            else:
+                self.send_error(404)
+
+        def do_PUT(self):
+            if urlsplit(self.path).path != "/settings":
+                self.send_error(404)
+                return
+            token = os.environ.get("FLIGHTS_SETTINGS_TOKEN", "").strip()
+            if token and self.headers.get("Authorization", "") != f"Bearer {token}":
+                self._json(401, {"error": "bad settings token"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > 1_000_000:
+                    self._json(413, {"error": "too big"})
+                    return
+                new = json.loads(self.rfile.read(length) or b"{}")
+                if not isinstance(new, dict):
+                    raise ValueError("expected an object")
+                codes = [d.get("code", "") for d in new.get("destinations", {}).get("curated", [])]
+                cur, cur_path = load_config(config_path)
+                store = _open_store(cur, cur_path)
+                try:
+                    unknown = [c for c in codes if isinstance(c, str) and len(c) == 3 and store.airport(c) is None]
+                finally:
+                    store.close()
+                if unknown:
+                    raise ValueError(f"unknown airport code: {', '.join(unknown)}")
+                cfg = save_settings(new, config_path)
+            except ValidationError as e:
+                errors = [
+                    {"loc": [str(p) for p in err["loc"]], "msg": err["msg"].removeprefix("Value error, ")}
+                    for err in e.errors()
+                ]
+                self._json(400, {"error": "; ".join(e["msg"] for e in errors), "errors": errors})
+                return
+            except ValueError as e:
+                self._json(400, {"error": str(e)})
+                return
+            _, cfg_path = load_config(config_path)
+            store = _open_store(cfg, cfg_path)
+            try:
+                write_dashboard(cfg, store, var_dir / "dashboard.json")
+            finally:
+                store.close()
+            _settings_saved.set()
+            print("[watch] settings saved from the website; scanning soon", flush=True)
+            self._json(200, settings_payload(cfg, cfg_path))
 
         def log_message(self, *args):  # journald doesn't need per-hit lines
             pass
 
     httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True, name="dashboard-http").start()
-    print(f"[watch] dashboard data served at :{port}/data.json", flush=True)
+    print(f"[watch] dashboard data + settings API on :{port}", flush=True)
 
 
 def _watch_scan_once(cfg: Config, cfg_path: Path, wide: bool) -> None:

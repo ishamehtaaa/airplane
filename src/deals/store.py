@@ -349,6 +349,19 @@ class Store:
             "SELECT * FROM airports WHERE iata = ?", (iata,)
         ).fetchone()
 
+    def search_airports(self, q: str, limit: int = 12) -> list[sqlite3.Row]:
+        """Airports matching a code, city or name, exact codes first."""
+        self._seed_airports()
+        q = q.strip()
+        like = f"%{q}%"
+        return self.conn.execute(
+            "SELECT iata, name, city, country FROM airports"
+            " WHERE iata = ? COLLATE NOCASE OR city LIKE ? OR name LIKE ?"
+            " ORDER BY iata = ? COLLATE NOCASE DESC, city LIKE ? DESC, name LIKE '%International%' DESC, city"
+            " LIMIT ?",
+            (q, like, like, q, f"{q}%", limit),
+        ).fetchall()
+
     def _seed_airports(self) -> None:
         """Idempotent bulk seed from the bundled airportsdata package (no
         network). Lazy — run on first airport lookup — so opening the store

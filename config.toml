@@ -57,6 +57,7 @@ max_queries = 400
 keep_per_query = 2   # cheapest N valid dates kept per route+length
 workers = 2          # concurrent query threads (1-8); keep low on datacenter IPs — Google throttles them hard
 max_minutes = 30     # wall-clock budget per scan; leftover queries fail and retry next scan (0 = no limit)
+min_gap_minutes = 30 # saving settings on the website triggers a scan, at most this often
 
 [notify]
 # Used by `deals scan --notify` (see deploy/ for running this on a server).
@@ -90,6 +91,10 @@ long = { min = 60, max = 210 }
 # put the token in the TRAVELPAYOUTS_TOKEN env var (preferred) or here:
 # token = ""
 # months_ahead = 6   # calendar months of cached prices to sweep (1-12)
+
+# NOTE: [thresholds], [dashboard], [destinations] and [[travel_windows]] are now
+# edited on the website (/flights/settings) and stored in var/settings.json.
+# What's below only seeds that file the first time; it's about to be removed.
 
 [destinations]
 # Your curated list — scanned by default. ~20-50 places you'd actually go.

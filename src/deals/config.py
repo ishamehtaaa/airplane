@@ -159,6 +159,9 @@ class ScanCfg(BaseModel):
     # wall-clock budget per scan; queries still pending when it expires are
     # abandoned and reported as failures (they retry next scan). 0 = no limit.
     max_minutes: float = Field(default=30, ge=0)
+    # Saving settings from the website starts a scan, but no sooner than this
+    # many minutes after the previous one started:
+    min_gap_minutes: float = Field(default=30, ge=0)
 
 
 class DestinationCfg(BaseModel):
@@ -191,7 +194,7 @@ class DestinationCfg(BaseModel):
 
 class DestinationsCfg(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    curated: list[DestinationCfg] = Field(min_length=1)
+    curated: list[DestinationCfg] = []
 
     @model_validator(mode="after")
     def _unique(self) -> "DestinationsCfg":
@@ -343,7 +346,7 @@ class Config(BaseModel):
     hauls: HaulsCfg = HaulsCfg()
     thresholds: ThresholdsCfg = ThresholdsCfg()
     scan: ScanCfg = ScanCfg()
-    destinations: DestinationsCfg
+    destinations: DestinationsCfg = DestinationsCfg()
     travel_windows: list[TravelWindow] = []
     wide: WideCfg = WideCfg()
     feeds: FeedsCfg = FeedsCfg()
@@ -407,10 +410,41 @@ def load_env_file(path: Path | None = None) -> None:
             os.environ[key] = value
 
 
-def load_config(path: Path | None = None) -> tuple[Config, Path]:
+def _read_toml(path: Path | None) -> tuple[dict, Path]:
     path = path or DEFAULT_CONFIG_PATH
     if not path.exists():
         raise FileNotFoundError(f"config file not found: {path}")
     with path.open("rb") as f:
-        raw = tomllib.load(f)
-    return Config.model_validate(raw), path
+        return tomllib.load(f), path
+
+
+def load_config(path: Path | None = None) -> tuple[Config, Path]:
+    """config.toml, with your saved places, trips and limits (settings.json
+    in the data dir) laid over it."""
+    from .settings import overlay, settings_path
+
+    raw, path = _read_toml(path)
+    return Config.model_validate(overlay(raw, settings_path(raw, path))), path
+
+
+def save_settings(new: dict, path: Path | None = None) -> Config:
+    """Validate edited settings against the full config and save them.
+    Raises pydantic.ValidationError (nothing saved) when they don't fit."""
+    import json
+
+    from .settings import pick, settings_path, write
+
+    raw, path = _read_toml(path)
+    sp = settings_path(raw, path)
+    current = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else json.loads(
+        json.dumps(pick(raw), default=str))
+    merged = {**pick(current), **pick(new)}
+    cfg = Config.model_validate({**raw, **merged})
+    write(sp, merged)
+    return cfg
+
+
+def editable_settings(cfg: Config) -> dict:
+    from .settings import EDITABLE
+
+    return cfg.model_dump(mode="json", by_alias=True, include=set(EDITABLE))
