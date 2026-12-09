@@ -67,6 +67,22 @@ telegram_chat_id = ""
 renotify_drop_pct = 5   # re-alert a known deal only if it drops another 5%
 max_lines = 20          # deals per Telegram message (extras roll into follow-up messages)
 
+[dashboard]
+# What the website's flights page shows (via var/dashboard.json).
+stale_after_hours = 12    # flag the scan as stale after this long
+min_change = 1            # ignore price moves smaller than this (CAD)
+lowest_after_scans = 3    # "lowest tracked" needs at least this many prices for the trip
+other_shown = 10          # fares outside your trips listed before "show all"
+other_max = 100           # fares outside your trips included at all
+calendar_months = 0       # months in the calendar; 0 = through the last trip / pricing horizon
+open_levels = ["book", "soon"]   # trip cards open on load with these statuses
+
+# Days before departure when fares tend to be lowest; drawn on each trip's booking timeline.
+[dashboard.sweet_spot]
+short = { min = 21, max = 75 }
+medium = { min = 45, max = 120 }
+long = { min = 60, max = 210 }
+
 [radar]
 # `deals radar` sweeps cached Aviasales prices (Travelpayouts Data API) to find
 # routes worth confirming, so scarce Google Flights queries are only spent on

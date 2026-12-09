@@ -1,7 +1,9 @@
 """Dashboard data (var/dashboard.json) built from the latest stored scan.
 
-All the judgement lives here: verdicts, headline, flex tips, price movement.
-The website's flights page only displays it."""
+All the judgement lives here (status per trip, deal reasons, flex
+alternatives, price movement); the website's flights page only draws it.
+Everything is structured data, no sentences: the page decides the wording.
+Limits come from [dashboard] in config.toml and are echoed under `settings`."""
 
 from __future__ import annotations
 
@@ -12,12 +14,15 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from ..config import Config, TravelWindow
+from ..config import HAUL_CLASSES, Config, TravelWindow
 from ..links import google_flights_link
 from ..providers.base import FareResult
 from ..scoring import rank_key, score
 from ..store import Store
-from .table import CURRENCY_PREFIX, fmt_price
+from .table import fmt_price
+
+SCHEMA = 2
+
 
 def _fare_from_row(r: sqlite3.Row) -> FareResult:
     return FareResult(
@@ -32,101 +37,64 @@ def _fare_from_row(r: sqlite3.Row) -> FareResult:
     )
 
 
-def _fmt_ts(iso: str) -> str:
-    return datetime.fromisoformat(iso).strftime("%a %b %d, %H:%M")
+def _iso(ts: str) -> str:
+    """Stored times are the scanner's local time; give the browser the zone."""
+    return datetime.fromisoformat(ts).astimezone().isoformat()
 
 
-def _match_window(cfg: Config, fare: FareResult) -> tuple[TravelWindow, bool] | None:
-    """The travel window a stored fare belongs to, and whether it is on the
-    window's exact dates (False = a flex alternative a few days off)."""
+def _match_window(cfg: Config, fare: FareResult) -> tuple[TravelWindow, int] | None:
+    """The travel window a stored fare belongs to, and its departure shift in
+    days from the window's own dates (0 = exact)."""
     for w in cfg.travel_windows:
         nights = (w.return_on - w.depart).days
         if fare.dest not in w.destinations or fare.trip_length != nights:
             continue
-        shift = abs((fare.depart_date - w.depart).days)
-        if shift <= w.flex_days:
-            return w, shift == 0
+        shift = (fare.depart_date - w.depart).days
+        if abs(shift) <= w.flex_days:
+            return w, shift
     return None
 
 
-def _health(latest: sqlite3.Row, shown: sqlite3.Row | None, now: datetime) -> list[dict]:
-    """Problems worth putting at the top of the page, most serious first."""
+def _health(cfg: Config, latest: sqlite3.Row, shown: sqlite3.Row | None, now: datetime) -> list[dict]:
+    """Problems with the data, most serious first, as plain facts."""
     issues = []
-    planned = latest["queries_planned"] or 0
-    failed = latest["queries_failed"] or 0
-    empty = latest["queries_empty"] or 0
-    when = _fmt_ts(latest["started_at"])
+    counts = {
+        "planned": latest["queries_planned"] or 0,
+        "failed": latest["queries_failed"] or 0,
+        "empty": latest["queries_empty"] or 0,
+        "at": _iso(latest["started_at"]),
+    }
     if shown is None or shown["id"] != latest["id"]:
-        detail = (
-            f"{failed} failed, {empty} returned nothing"
-            if latest["queries_empty"] is not None
-            else f"{failed} failed"
-        )
-        msg = f"The last scan ({when}, {planned} queries: {detail}) got no prices back."
-        if failed < planned:
-            msg += " Google is probably blocking or rate-limiting the server."
-        if shown is not None:
-            msg += f" Showing the last good scan from {_fmt_ts(shown['started_at'])}."
-        issues.append({"level": "bad", "text": msg})
-    elif failed or empty:
-        bits = []
-        if failed:
-            bits.append(f"{failed} of {planned} queries failed")
-        if empty:
-            bits.append(f"{empty} returned no prices")
-        issues.append({"level": "warn", "text": f"Last scan: {' and '.join(bits)}."})
+        issues.append({"level": "bad", "kind": "no_prices", **counts,
+                       "shown_at": _iso(shown["started_at"]) if shown is not None else None})
+    elif counts["failed"] or counts["empty"]:
+        issues.append({"level": "warn", "kind": "partial", **counts})
     age_h = (now - datetime.fromisoformat(latest["started_at"])).total_seconds() / 3600
-    if age_h > 12:
-        issues.append(
-            {"level": "warn", "text": f"No scan for {age_h / 24:.1f} days. Is the watcher running?"}
-            if age_h >= 48
-            else {"level": "warn", "text": f"No scan for {age_h:.0f} hours. Is the watcher running?"}
-        )
+    if age_h > cfg.dashboard.stale_after_hours:
+        issues.append({"level": "warn", "kind": "stale", "hours": round(age_h, 1)})
     return issues
 
 
-# Rule of thumb for when round-trip economy fares from Canada tend to be at
-# their lowest, in days before departure, by haul class.
-SWEET_SPOT = {"short": (21, 75), "medium": (45, 120), "long": (60, 210)}
-HAUL_WORD = {"short": "short-haul", "medium": "mid-haul", "long": "long-haul"}
-
-
-def _span(a: date, b: date) -> str:
-    """'Feb 10 – 15, 2027' / 'Jun 30 – Jul 5, 2027'."""
-    if a.year != b.year:
-        return f"{a:%b} {a.day}, {a.year} – {b:%b} {b.day}, {b.year}"
-    if a.month == b.month:
-        return f"{a:%b} {a.day} – {b.day}, {b.year}"
-    return f"{a:%b} {a.day} – {b:%b} {b.day}, {b.year}"
-
-
-def _trip_dates(a: date, b: date) -> str:
-    return f"{a:%a} {a:%b} {a.day} → {b:%a} {b:%b} {b.day}"
-
-
-def _plural(n: int, word: str) -> str:
-    return f"{n} {word}{'' if n == 1 else 's'}"
-
-
-def _movement(hist: list[tuple[str, int]], cents: int, currency: str) -> dict:
-    """How this exact trip's price has moved: change since the previous scan
-    that priced it, and whether it is the lowest seen."""
+def _movement(cfg: Config, hist: list[tuple[str, int]], cents: int, currency: str) -> dict:
+    """How this exact trip's price has moved since the previous scan that
+    priced it, and whether it is the lowest seen."""
     out: dict = {"tracked": len(hist), "change": None, "lowest": False}
     if len(hist) < 2:
         return out
     prev_ts, prev = hist[-2]
     diff = cents - prev
-    if abs(diff) >= 100:  # ignore sub-dollar noise
+    if abs(diff) >= cfg.dashboard.min_change * 100:
         out["change"] = {
             "dir": "down" if diff < 0 else "up",
             "amount": fmt_price(Decimal(abs(diff)) / 100, currency),
-            "since": f"{datetime.fromisoformat(prev_ts):%b} {datetime.fromisoformat(prev_ts).day}",
+            "amount_num": abs(diff) / 100,
+            "since": prev_ts[:10],
         }
-    out["lowest"] = len(hist) >= 3 and cents <= min(c for _, c in hist)
+    out["lowest"] = len(hist) >= cfg.dashboard.lowest_after_scans and cents <= min(c for _, c in hist)
     return out
 
 
-def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> tuple[dict, dict] | None:
+def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict | None:
     now = now or datetime.now()
     latest = store.latest_scan()
     if latest is None:
@@ -139,7 +107,7 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> tuple[
     itins = store.itinerary_histories()
     pct = cfg.thresholds.below_median_pct
     caps = cfg.thresholds.max_price
-    country = cfg.general.country
+    cur = cfg.general.currency
 
     scored = []
     for r in results:
@@ -155,101 +123,79 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> tuple[
         trend = hist if len(hist) >= 2 else routes.get((fare.origin, fare.dest), [])
         matched = _match_window(cfg, fare)
         is_deal = s.is_deal(pct)
-        reason = None
+        deal_by = None
         if is_deal:
-            if s.history_pct is not None and s.history_pct >= pct:
-                reason = f"{s.history_pct:.0f}% below what this route usually costs"
-            elif r["haul"] in caps:
-                reason = f"under your {fmt_price(Decimal(str(caps[r['haul']])), cfg.general.currency)} {HAUL_WORD.get(r['haul'], r['haul'])} limit"
+            deal_by = "median" if s.history_pct is not None and s.history_pct >= pct else "cap"
+        cap = caps.get(r["haul"])
         rows.append(
             {
-                "dest_name": r["dest_name"],
                 "dest": fare.dest,
+                "dest_name": r["dest_name"],
                 "origin": fare.origin,
-                "route": f"{fare.origin} – {fare.dest}",
-                "dates": _trip_dates(fare.depart_date, fare.return_date),
-                "depart": fare.depart_date,
-                "depart_iso": fare.depart_date.isoformat(),
+                "depart": fare.depart_date.isoformat(),
+                "return": fare.return_date.isoformat(),
                 "window": matched[0].name if matched else None,
-                "window_exact": bool(matched and matched[1]),
+                "shift": matched[1] if matched else None,
                 "nights": fare.trip_length,
                 "haul": r["haul"],
-                "price": fmt_price(fare.price, fare.currency),
+                "stops": fare.stops,
+                "airline": fare.airline,
+                "price": fmt_price(fare.price, cur),
                 "price_num": float(fare.price),
-                "currency": fare.currency,
-                "vs_median": s.history_pct,
-                "per_day": fmt_price(s.price_per_day, fare.currency),
-                "per_day_num": float(s.price_per_day),
+                "cap": cap,
+                "vs_median": None if s.history_pct is None else round(s.history_pct, 1),
+                "per_day_num": round(float(s.price_per_day), 2),
                 "is_deal": is_deal,
-                "reason": reason,
-                **_movement(hist, cents, fare.currency),
+                "deal_by": deal_by,
+                **_movement(cfg, hist, cents, cur),
                 "trend": [[ts[:10], c / 100] for ts, c in trend],
-                "google_link": r["deep_link"]
-                or google_flights_link(
-                    fare.origin, fare.dest, fare.depart_date, fare.return_date,
-                    fare.currency, country,
-                ),
+                "link": r["deep_link"]
+                or google_flights_link(fare.origin, fare.dest, fare.depart_date, fare.return_date,
+                                       cur, cfg.general.country),
             }
         )
 
-    windows = _build_windows(cfg, rows, now.date())
-    other = [r for r in rows if r["window"] is None]
-    booked = [w for w in windows if w["verdict"]["level"] == "book"]
-    priced = [w for w in windows if w["best"]]
-    closed = [w for w in windows if w["verdict"]["level"] == "closed"]
-    other_deals = [r for r in other if r["is_deal"]]
-
-    if booked:
-        headline = f"{_plural(len(booked), 'trip').capitalize()} worth booking now." if len(booked) > 1 \
-            else f"{booked[0]['name']} is worth booking now."
-    elif priced:
-        headline = "Nothing is a deal yet. Keep watching."
-    elif windows and closed and len(closed) == len(windows):
-        headline = "Your trips aren't on sale yet."
-    else:
-        headline = "No prices yet."
-    bits = []
-    if windows:
-        bits.append(f"Tracking {_plural(len(windows), 'trip')}")
-    if closed and len(closed) < len(windows):
-        bits.append(f"{len(closed)} not on sale yet")
-    if other:
-        bits.append(
-            f"{_plural(len(other), 'other fare')}"
-            + (f", {_plural(len(other_deals), 'deal')} among them" if other_deals else "")
-        )
-    lede = ", ".join(bits) + "." if bits else ""
-
-    health = _health(latest_scan, good[0] if good else None, now)
+    today = now.date()
+    windows = _build_windows(cfg, rows, today)
+    other = [r for r in rows if r["window"] is None][: cfg.dashboard.other_max]
+    health = _health(cfg, latest_scan, good[0] if good else None, now)
+    levels = [w["level"] for w in windows]
     meta = {
-        "scanned_at": _fmt_ts(scan["started_at"]),
-        # stored times are the scanner's local time; give the browser the zone
-        "scanned_iso": datetime.fromisoformat(scan["started_at"]).astimezone().isoformat(),
-        "latest_at": _fmt_ts(latest_scan["started_at"]),
+        "schema": SCHEMA,
+        "today": today.isoformat(),
+        "scanned_at": _iso(scan["started_at"]),
+        "latest_at": _iso(latest_scan["started_at"]),
         "mode": scan["mode"],
         "queries": scan["queries_planned"],
         "health": health,
         "status": "bad" if any(h["level"] == "bad" for h in health) else ("warn" if health else "ok"),
-        "headline": headline,
-        "lede": lede,
         "origins": sorted({r["origin"] for r in rows}) or cfg.origins.default,
-        "currency": cfg.general.currency,
-        "pct": pct,
+        "currency": cur,
+        "priced_until": (today + timedelta(days=cfg.general.horizon_days)).isoformat(),
+        "counts": {
+            "trips": len(windows),
+            **{lvl: levels.count(lvl) for lvl in ("book", "watch", "soon", "closed", "none")},
+            "other": len(other),
+            "other_deals": sum(1 for r in other if r["is_deal"]),
+        },
     }
-    return {"windows": windows, "other": other, "all": rows}, meta
+    d = cfg.dashboard
+    settings = {
+        "other_shown": d.other_shown,
+        "calendar_months": d.calendar_months,
+        "open_levels": d.open_levels,
+        "stale_after_hours": d.stale_after_hours,
+        "below_median_pct": pct,
+        "max_price": caps,
+        "sweet_spot": {h: [r.min, r.max] for h, r in d.sweet_spot.items()},
+        "horizon_days": cfg.general.horizon_days,
+    }
+    return {"meta": meta, "settings": settings, "windows": windows, "other": other}
 
 
-def _timing(haul: str, days_away: int, depart: date) -> dict:
-    lo, hi = SWEET_SPOT.get(haul, SWEET_SPOT["long"])
-    word = HAUL_WORD.get(haul, haul)
-    if days_away > hi:
-        starts = depart - timedelta(days=hi)
-        return {"phase": "early", "text": f"Early. {word.capitalize()} fares are usually lowest "
-                f"{lo // 30 if lo >= 60 else lo // 7}{'' if lo >= 60 else ' weeks'}–{hi // 30} months out, "
-                f"from about {starts:%b} {starts.day}. No rush unless it's a deal."}
-    if days_away >= lo:
-        return {"phase": "sweet", "text": f"In the usual sweet spot for booking {word} trips."}
-    return {"phase": "late", "text": f"Under {lo} days out: {word} fares tend to climb from here."}
+def _sweet(cfg: Config, haul: str) -> tuple[int, int]:
+    rng = cfg.dashboard.sweet_spot.get(haul)
+    return (rng.min, rng.max) if rng else (0, 0)
 
 
 def _build_windows(cfg: Config, rows: list[dict], today: date) -> list[dict]:
@@ -260,95 +206,78 @@ def _build_windows(cfg: Config, rows: list[dict], today: date) -> list[dict]:
         if w.return_on < today:
             continue
         mine = [r for r in rows if r["window"] == w.name]
-        exact = sorted((r for r in mine if r["window_exact"]), key=lambda r: r["price_num"])
-        by_route = {(r["origin"], r["dest"]): r for r in exact}
-        flex_best: dict[tuple[str, str], dict] = {}
+        by_route: dict[tuple[str, str], list[dict]] = {}
         for r in mine:
-            if r["window_exact"]:
-                continue
-            key = (r["origin"], r["dest"])
-            if key not in flex_best or r["price_num"] < flex_best[key]["price_num"]:
-                flex_best[key] = r
-        fares = list(exact)
-        for key, alt in flex_best.items():
-            shift = (alt["depart"] - w.depart).days
-            shift_txt = f"{_plural(abs(shift), 'day')} {'earlier' if shift < 0 else 'later'}"
-            base = by_route.get(key)
-            if base is None:
-                # exact dates not priced (e.g. not on sale yet): show the alternative
-                fares.append({**alt, "alt": shift_txt})
-            elif alt["price_num"] < base["price_num"]:
-                base["flex"] = {
-                    "dates": alt["dates"],
-                    "shift": shift_txt,
-                    "save": fmt_price(Decimal(str(base["price_num"] - alt["price_num"])), alt["currency"]),
-                    "price": alt["price"],
-                    "price_num": alt["price_num"],
-                    "link": alt["google_link"],
+            by_route.setdefault((r["origin"], r["dest"]), []).append(r)
+
+        fares = []
+        for group in by_route.values():
+            group.sort(key=lambda r: r["shift"])
+            exact = next((r for r in group if r["shift"] == 0), None)
+            cheapest = min(group, key=lambda r: r["price_num"])
+            base = dict(exact or cheapest)  # exact dates not priced: show the nearest alternative
+            base["flex"] = [
+                {"shift": r["shift"], "price": r["price"], "price_num": r["price_num"], "link": r["link"]}
+                for r in group
+            ]
+            base["best_flex"] = None
+            if cheapest["shift"] != base["shift"] and cheapest["price_num"] < base["price_num"]:
+                base["best_flex"] = {
+                    "shift": cheapest["shift"],
+                    "price": cheapest["price"],
+                    "price_num": cheapest["price_num"],
+                    "save": fmt_price(Decimal(str(base["price_num"] - cheapest["price_num"])), cfg.general.currency),
+                    "save_num": base["price_num"] - cheapest["price_num"],
+                    "link": cheapest["link"],
                 }
+            fares.append(base)
         fares.sort(key=lambda r: r["price_num"])
-        top = max((r["price_num"] for r in fares), default=0) or 1
-        for r in fares:
-            r["bar_pct"] = round(max(r["price_num"] / top * 100, 3), 1)
+
         priced = {r["dest"] for r in fares}
         best = fares[0] if fares else None
         days_away = (w.depart - today).days
         not_open = w.return_on > horizon
-        opens = w.return_on - timedelta(days=cfg.general.horizon_days)
-        hauls = [r["haul"] for r in fares] or ["long"]
-        timing = _timing(best["haul"] if best else max(hauls, key=["short", "medium", "long"].index),
-                         days_away, w.depart)
+        haul = best["haul"] if best else max(
+            (r["haul"] for r in fares), key=HAUL_CLASSES.index, default="long")
+        lo, hi = _sweet(cfg, haul)
+        phase = "early" if days_away > hi else ("sweet" if days_away >= lo else "late")
 
-        if best is None and not_open:
-            verdict = {"level": "closed", "label": "Not on sale yet",
-                       "text": f"Google starts pricing these dates on {opens:%b} {opens.day} "
-                               f"(in {_plural((opens - today).days, 'day')})."}
-        elif best is None:
-            verdict = {"level": "none", "label": "No prices",
-                       "text": "No prices came back for this trip in the last good scan."}
-        elif deal := next((r for r in fares if r["is_deal"]), None):
-            verdict = {"level": "book", "label": "Book it",
-                       "text": f"{deal['dest_name']} at {deal['price']} is {deal['reason']}."}
+        if best is None:
+            level = "closed" if not_open else "none"
+        elif any(r["is_deal"] for r in fares):
+            level = "book"
         else:
-            text = f"Cheapest is {best['dest_name']} at {best['price']}"
-            if best["lowest"]:
-                text += ", the lowest we've tracked for these dates"
-            elif best["change"]:
-                c = best["change"]
-                text += f", {c['dir']} {c['amount']} since {c['since']}"
-            text += "."
-            level, label = "watch", "Watching"
-            if timing["phase"] == "late":
-                level, label = "soon", "Decide soon"
-            verdict = {"level": level, "label": label, "text": text}
+            level = "soon" if phase == "late" else "watch"
 
-        # the cheapest fare of all may be a few days off the window's dates
-        flex_rows = [r for r in fares if r.get("flex")]
-        cheapest_flex = min(flex_rows, key=lambda r: r["flex"]["price_num"], default=None)
-        if best is not None and cheapest_flex is not None:
-            fx = cheapest_flex["flex"]
-            if fx["price_num"] < best["price_num"]:
-                verdict["text"] += (f" Flexible? Leaving {fx['shift']}, {cheapest_flex['dest_name']}"
-                                    f" is {fx['price']}.")
-
+        cap = cfg.thresholds.max_price.get(haul)
         out.append(
             {
                 "name": w.name,
                 "id": "w-" + w.depart.isoformat(),
-                "span": _span(w.depart, w.return_on),
-                "mon": f"{w.depart:%b}",
-                "day": w.depart.day,
-                "dow": f"{w.depart:%a} – {w.return_on:%a}",
+                "depart": w.depart.isoformat(),
+                "return": w.return_on.isoformat(),
                 "nights": (w.return_on - w.depart).days,
                 "days_away": days_away,
-                "fares": fares,
-                "best": best,
-                "verdict": verdict,
-                "timing": timing,
-                "missing": [names.get(c, c) for c in w.destinations if c not in priced],
-                "not_open": not_open,
+                "pto": [d.isoformat() for d in w.pto],
+                "wfh": [d.isoformat() for d in w.wfh],
+                "flex_days": w.flex_days,
                 "max_stops": w.max_stops,
-                "n_dest": len(w.destinations),
+                "haul": haul,
+                "cap": cap,
+                "level": level,
+                "phase": phase,
+                "booking": {
+                    "sweet_from": (w.depart - timedelta(days=hi)).isoformat(),
+                    "sweet_to": (w.depart - timedelta(days=lo)).isoformat(),
+                    "opens": (w.return_on - timedelta(days=cfg.general.horizon_days)).isoformat(),
+                },
+                "best": best,
+                "cheapest_flex": min(
+                    (r["best_flex"] | {"dest_name": r["dest_name"]} for r in fares
+                     if r["best_flex"] and best and r["best_flex"]["price_num"] < best["price_num"]),
+                    key=lambda f: f["price_num"], default=None),
+                "fares": fares,
+                "missing": [{"dest": c, "dest_name": names.get(c, c)} for c in w.destinations if c not in priced],
             }
         )
     return out
@@ -358,11 +287,7 @@ def write_dashboard(cfg: Config, store: Store, out_path: Path) -> Path | None:
     built = build_rows(cfg, store)
     if built is None:
         return None
-    rows, meta = built
-    _write_atomic(out_path, json.dumps(
-        {"meta": meta, "windows": rows["windows"], "other": rows["other"]},
-        default=_json_default, ensure_ascii=False,
-    ))
+    _write_atomic(out_path, json.dumps(built, default=_json_default, ensure_ascii=False))
     return out_path
 
 

@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 WEEKDAY_NAMES = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
 HAUL_CLASSES = ("short", "medium", "long")
+STATUS_LEVELS = ("book", "watch", "soon", "closed", "none")
 
 
 def _parse_weekdays(names: list[str]) -> list[str]:
@@ -253,6 +254,60 @@ class FeedsCfg(BaseModel):
     exclude: list[str] = []
 
 
+class DayRange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    min: int = Field(ge=0, le=365)
+    max: int = Field(ge=0, le=365)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "DayRange":
+        if self.min > self.max:
+            raise ValueError(f"day range min {self.min} > max {self.max}")
+        return self
+
+
+class DashboardCfg(BaseModel):
+    """Limits for var/dashboard.json and the website's flights page."""
+
+    model_config = ConfigDict(extra="forbid")
+    # Days before departure when round-trip fares tend to be lowest, per haul:
+    sweet_spot: dict[str, DayRange] = {
+        "short": DayRange(min=21, max=75),
+        "medium": DayRange(min=45, max=120),
+        "long": DayRange(min=60, max=210),
+    }
+    # Mark the status as stale when the newest scan is older than this:
+    stale_after_hours: float = Field(default=12, gt=0)
+    # Ignore price moves smaller than this (currency units):
+    min_change: float = Field(default=1, ge=0)
+    # Flag "lowest tracked" only once a trip has been priced this many times:
+    lowest_after_scans: int = Field(default=3, ge=2)
+    # Fares outside your trips listed before "show all":
+    other_shown: int = Field(default=10, ge=0)
+    # Fares outside your trips included at all (0 = none):
+    other_max: int = Field(default=100, ge=0)
+    # Calendar months shown, starting with the current one (0 = through the last trip or pricing horizon):
+    calendar_months: int = Field(default=0, ge=0, le=24)
+    # Trip cards open on load when their status is one of these:
+    open_levels: list[str] = ["book", "soon"]
+
+    @field_validator("sweet_spot")
+    @classmethod
+    def _hauls(cls, v: dict[str, DayRange]) -> dict[str, DayRange]:
+        unknown = set(v) - set(HAUL_CLASSES)
+        if unknown:
+            raise ValueError(f"sweet_spot keys must be one of {HAUL_CLASSES}, got {sorted(unknown)}")
+        return v
+
+    @field_validator("open_levels")
+    @classmethod
+    def _levels(cls, v: list[str]) -> list[str]:
+        unknown = set(v) - set(STATUS_LEVELS)
+        if unknown:
+            raise ValueError(f"open_levels must be from {STATUS_LEVELS}, got {sorted(unknown)}")
+        return v
+
+
 class TravelWindow(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1)
@@ -294,6 +349,7 @@ class Config(BaseModel):
     feeds: FeedsCfg = FeedsCfg()
     notify: NotifyCfg = NotifyCfg()
     radar: RadarCfg = RadarCfg()
+    dashboard: DashboardCfg = DashboardCfg()
 
     @model_validator(mode="after")
     def _wide_origins_known(self) -> "Config":
