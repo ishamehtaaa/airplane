@@ -45,6 +45,8 @@ class FlightProvider(Protocol):
         window_start: date,
         window_end: date,
         trip_length_days: int,
+        *,
+        max_stops: int | None = None,
     ) -> list[FareResult]:
         """Cheapest round-trip price per departure date for a fixed stay length
         across [window_start, window_end]. Returns [] when Google has no fares."""

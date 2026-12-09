@@ -107,6 +107,20 @@
   {% endif %}
 </div>
 
+{% if meta.travel_windows %}
+<p>
+  <label>Trip window
+    <select id="trip-window">
+      <option value="">All windows</option>
+      {% for (depart, return_on), name in meta.travel_windows %}
+      <option value="{{ depart }}">{{ name }} · {{ depart.strftime('%b %d') }}–{{ return_on.strftime('%b %d, %Y') }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <span id="window-empty" hidden>No fares for this window in the last scan.</span>
+</p>
+{% endif %}
+
 <div class="tablewrap">
 <table id="deals">
   <thead>
@@ -125,10 +139,10 @@
   </thead>
   <tbody>
   {% for r in rows %}
-    <tr>
+    <tr data-window="{{ r.depart_iso if r.window else '' }}">
       <td>{{ r.dest_name }}</td>
       <td class="dim">{{ r.route }}</td>
-      <td data-v="{{ loop.index }}">{{ r.dates }}</td>
+      <td data-v="{{ r.depart_iso | replace("-", "") }}">{{ r.dates }}{% if r.window %}<br><span class="dim">{{ r.window }}</span>{% endif %}</td>
       <td class="num" data-v="{{ r.length }}">{{ r.length }}</td>
       <td class="num" data-v="{{ r.price_num }}">{{ r.price }}</td>
       <td class="num" data-v="{{ r.vs_median if r.vs_median is not none else -999 }}">
@@ -161,6 +175,18 @@
 <script>
   // Column sorting: click a header to sort by its data-v (numeric when present).
   const table = document.getElementById('deals');
+  const windowFilter = document.getElementById('trip-window');
+  if (windowFilter) {
+    windowFilter.addEventListener('change', () => {
+      let visible = 0;
+      for (const row of table.tBodies[0].rows) {
+        row.hidden = Boolean(windowFilter.value) && row.dataset.window !== windowFilter.value;
+        visible += Number(!row.hidden);
+      }
+      document.getElementById('window-empty').hidden = visible > 0;
+    });
+    windowFilter.dispatchEvent(new Event('change'));
+  }
   table.querySelectorAll('th[data-k]').forEach((th, i) => {
     let dir = 1;
     th.addEventListener('click', () => {

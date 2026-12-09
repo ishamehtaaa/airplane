@@ -84,8 +84,12 @@ class CachedProvider:
         window_start: date,
         window_end: date,
         trip_length_days: int,
+        *,
+        max_stops: int | None = None,
     ) -> list[FareResult]:
         path = self._path(origin, dest, window_start, window_end, trip_length_days)
+        if max_stops is not None:
+            path = path.with_name(f"{path.stem}-stops{max_stops}.json")
         if self.ttl_seconds > 0 and path.exists():
             age = time.time() - path.stat().st_mtime
             if age < self.ttl_seconds:
@@ -114,8 +118,9 @@ class CachedProvider:
         self.last_was_hit = False
         with self._lock:
             self.misses += 1
+        filters = {} if max_stops is None else {"max_stops": max_stops}
         results = self.inner.search_date_grid(
-            origin, dest, window_start, window_end, trip_length_days
+            origin, dest, window_start, window_end, trip_length_days, **filters
         )
         payload = json.dumps(
             [

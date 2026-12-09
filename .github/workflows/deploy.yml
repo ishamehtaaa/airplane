@@ -1,0 +1,58 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: pull and rebuild flight-deals on the VM
+        uses: appleboy/ssh-action@v1
+        env:
+          COMPOSE_DIR: ${{ secrets.COMPOSE_DIR }}
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          envs: COMPOSE_DIR
+          command_timeout: 10m
+          script: |
+            set -euo pipefail
+
+            COMPOSE_DIR="${COMPOSE_DIR:-$HOME/deploy}"
+            COMPOSE_DIR="${COMPOSE_DIR/#\~/$HOME}"
+            cd "$COMPOSE_DIR"
+            # The shared Compose file builds flight-deals from ../airplane.
+            AIRPLANE_DIR="$(cd ../airplane && pwd -P)"
+            git -C "$AIRPLANE_DIR" rev-parse --is-inside-work-tree >/dev/null
+            git -C "$AIRPLANE_DIR" switch main
+            git -C "$AIRPLANE_DIR" pull --ff-only origin main
+
+            docker compose up -d --build --no-deps flight-deals
+            for i in $(seq 1 20); do
+              # The dashboard returns 503 until the first scan produces HTML.
+              if docker compose exec -T flight-deals python -c '
+            from http.client import HTTPConnection
+            connection = HTTPConnection("127.0.0.1", 8080, timeout=2)
+            connection.request("GET", "/")
+            raise SystemExit(connection.getresponse().status not in (200, 503))
+            ' >/dev/null 2>&1; then
+                echo "deployed flight-deals $(git -C "$AIRPLANE_DIR" rev-parse --short HEAD)"
+                exit 0
+              fi
+              sleep 2
+            done
+
+            echo "flight-deals did not respond on port 8080 after deploy"
+            docker compose logs --tail 50 flight-deals
+            exit 1

@@ -105,7 +105,87 @@ curated = [
     { code = "CDG", name = "Paris" },
     { code = "BCN", name = "Barcelona" },
     { code = "FCO", name = "Rome" },
+    { code = "LIR", name = "Liberia, Costa Rica" },
+    { code = "SJO", name = "San José, Costa Rica" },
+    { code = "GUA", name = "Guatemala City" },
+    { code = "PTY", name = "Panama City" },
+    { code = "KEF", name = "Reykjavík" },
+    { code = "DUB", name = "Dublin" },
+    { code = "AMS", name = "Amsterdam" },
+    { code = "ZRH", name = "Zürich" },
+    { code = "FRA", name = "Frankfurt" },
+    { code = "HND", name = "Tokyo Haneda" },
+    { code = "KIX", name = "Osaka" },
+    { code = "TPE", name = "Taipei" },
+    { code = "LIH", name = "Kauaʻi" },
+    { code = "KOA", name = "Kona" },
+    { code = "NAN", name = "Nadi, Fiji" },
 ]
+
+# Default scans compare these airport choices on the same dates.
+# Edit any destinations list below using codes from [destinations].curated.
+# The return date is the Google Flights return-leg departure date.
+[[travel_windows]]
+name = "February long weekend"
+depart = 2027-02-10
+return_on = 2027-02-15
+destinations = ["LIR", "SJO", "GUA", "PTY"]
+pto = [2027-02-10, 2027-02-12]
+wfh = [2027-02-11]
+
+[[travel_windows]]
+name = "March break"
+depart = 2027-03-20
+return_on = 2027-03-28
+destinations = ["NRT", "HND", "KIX", "ICN", "TPE"]
+pto = [2027-03-22, 2027-03-23, 2027-03-24, 2027-03-25]
+
+[[travel_windows]]
+name = "May long weekend"
+depart = 2027-05-20
+return_on = 2027-05-25
+destinations = ["KEF", "AMS", "DUB", "LHR", "CDG"]
+pto = [2027-05-21, 2027-05-25]
+wfh = [2027-05-20]
+
+[[travel_windows]]
+name = "Canada Day"
+depart = 2027-06-30
+return_on = 2027-07-05
+destinations = ["DUB", "LHR", "AMS", "KEF", "CDG"]
+pto = [2027-06-30, 2027-07-02]
+wfh = [2027-07-05]
+
+[[travel_windows]]
+name = "B.C. Day"
+depart = 2027-07-29
+return_on = 2027-08-03
+destinations = ["CDG", "AMS", "LHR", "ZRH", "FRA"]
+pto = [2027-07-30, 2027-08-03]
+wfh = [2027-07-29]
+
+[[travel_windows]]
+name = "Labour Day"
+depart = 2027-09-04
+return_on = 2027-09-12
+destinations = ["ICN", "TPE", "NRT", "HND", "KIX", "NAN"]
+pto = [2027-09-07, 2027-09-08, 2027-09-09, 2027-09-10]
+
+[[travel_windows]]
+name = "Thanksgiving"
+depart = 2027-10-07
+return_on = 2027-10-12
+destinations = ["LHR", "DUB", "AMS", "CDG", "LIR", "SJO", "PTY"]
+pto = [2027-10-08, 2027-10-12]
+wfh = [2027-10-07]
+
+[[travel_windows]]
+name = "Remembrance Day"
+depart = 2027-11-10
+return_on = 2027-11-15
+destinations = ["HNL", "OGG", "LIH", "KOA", "LIR", "SJO"]
+pto = [2027-11-10, 2027-11-12]
+wfh = [2027-11-15]
 
 [wide]
 # `deals scan --wide` sweeps the built-in ~120-destination list instead.

@@ -13,6 +13,7 @@ from fli.models import (
     Airport,
     DateSearchFilters,
     FlightSegment,
+    MaxStops,
     PassengerInfo,
     TripType,
 )
@@ -46,6 +47,8 @@ class FliProvider:
         window_start: date,
         window_end: date,
         trip_length_days: int,
+        *,
+        max_stops: int | None = None,
     ) -> list[FareResult]:
         max_end = date.today() + timedelta(days=MAX_DAYS_AHEAD - trip_length_days - 1)
         window_end = min(window_end, max_end)
@@ -56,6 +59,7 @@ class FliProvider:
         dest_ap = self._airport(dest)
         filters = DateSearchFilters(
             trip_type=TripType.ROUND_TRIP,
+            stops=MaxStops.ANY if max_stops is None else MaxStops(max_stops + 1),
             passenger_info=PassengerInfo(adults=1),
             flight_segments=[
                 FlightSegment(

@@ -77,6 +77,11 @@ def build_rows(cfg: Config, store: Store) -> tuple[list[dict], dict] | None:
     if latest is None:
         return None
     scan, results = latest
+    windows = (
+        {(w.depart, w.return_on): w.name for w in cfg.travel_windows}
+        if scan["mode"] == "travel windows"
+        else {}
+    )
     baselines = store.baselines(currency=cfg.general.currency)
     histories = store.all_route_histories()
     pct = cfg.thresholds.below_median_pct
@@ -96,7 +101,9 @@ def build_rows(cfg: Config, store: Store) -> tuple[list[dict], dict] | None:
                 "dest_name": r["dest_name"],
                 "route": f"{fare.origin} → {fare.dest}",
                 "dates": f"{fare.depart_date:%a %b %d} → {fare.return_date:%a %b %d}",
-                "length": fare.trip_length,
+                "depart_iso": fare.depart_date.isoformat(),
+                "window": windows.get((fare.depart_date, fare.return_date)),
+                "length": fare.trip_length + bool(windows),
                 "price": fmt_price(fare.price, fare.currency),
                 "price_num": float(fare.price),
                 "non_home_currency": fare.currency != cfg.general.currency,
@@ -119,6 +126,7 @@ def build_rows(cfg: Config, store: Store) -> tuple[list[dict], dict] | None:
     meta = {
         "scanned_at": datetime.fromisoformat(scan["started_at"]).strftime("%a %b %d, %H:%M"),
         "mode": scan["mode"],
+        "travel_windows": sorted(windows.items()),
         "queries": scan["queries_planned"],
         "failures": scan["queries_failed"],
         "n_fares": len(rows),

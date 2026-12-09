@@ -46,6 +46,26 @@ Everything personal lives in [`config.toml`](config.toml):
 
 Run `uv run deals config check` after editing.
 
+## 2027 travel windows
+
+Edit the `[[travel_windows]]` blocks in `config.toml` to change the dates or
+the airports compared for each trip. To add a new airport, add its code and name
+to `[destinations].curated` first. `uv run deals config check` summarizes the
+calendar and PTO/WFH allocations. `uv run deals scan --dry-run` lists the
+queries eligible today, without contacting Google Flights.
+
+When travel windows are configured, the default scan and scheduled watcher
+compare fares on the exact dates in each window, subject to the lead time,
+rolling search horizon, and blackouts. Travel windows allow at most one stop by
+default. Set `max_stops = 0` in a window to search for nonstop flights only.
+`--wide` still runs the general sweep.
+The dashboard's **Trip window** filter lets you compare destinations on the same
+dates. PTO and WFH dates stay in the config and are excluded from the dashboard.
+
+Trip calendar days include both endpoints. The return date sent to Google
+Flights is the departure date of the flight home. Check arrival dates and
+stop counts on the itinerary before choosing a fare.
+
 ## How it works
 
 1. Each destination is classified short/medium/long haul by distance from your
@@ -88,7 +108,19 @@ Setup:
 2. `cp .env.example .env`, fill in both values (`.env` is git-ignored).
 3. Verify with `uv run deals notify-test`.
 
-Deploy (the `deploy` repo's docker-compose already has the service):
+### Production deployment
+
+Pushes to `main` run the GitHub Actions **deploy** workflow. You can also run
+it from the Actions tab on `main`. It updates the production checkout,
+rebuilds the `flight-deals` service, and checks its dashboard server on port
+8080. Price history remains in the existing `deals_data` volume.
+
+Set `SSH_HOST`, `SSH_USER`, and `SSH_KEY` in this repository's Actions
+secrets. The workflow expects the production Compose checkout at `~/deploy`
+and builds from the sibling `airplane` checkout. Set `COMPOSE_DIR` in Actions
+secrets if the Compose checkout lives elsewhere.
+
+For a manual deployment (the `deploy` repo already defines the service):
 
 ```bash
 # on the VM, next to the deploy/ checkout:

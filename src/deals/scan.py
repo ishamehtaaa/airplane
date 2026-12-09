@@ -8,7 +8,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import Callable
 
 from .config import Config
@@ -70,10 +70,13 @@ class Query:
     trip_length: int
     rules: TripRules
     haul: str = "medium"  # of this (origin, dest) pair; price caps/scoring use it
+    travel_window: str | None = None
+    max_stops: int | None = None
 
     @property
     def label(self) -> str:
-        return f"{self.origin}->{self.dest.code} {self.trip_length}d"
+        route = f"{self.origin}->{self.dest.code} {self.trip_length}d"
+        return f"{route} · {self.travel_window}" if self.travel_window else route
 
 
 @dataclass(frozen=True)
@@ -114,6 +117,46 @@ def build_query_plan(
                 haul = haul_for(origin, dest) if haul_for else dest.haul
                 plan.append(
                     Query(origin=origin, dest=dest, trip_length=length, rules=rules, haul=haul)
+                )
+    return plan
+
+
+def build_travel_plan(
+    cfg: Config,
+    destinations: list[Destination],
+    origins: list[str],
+    today: date | None = None,
+    haul_for: Callable[[str, Destination], str] | None = None,
+) -> list[Query]:
+    today = today or date.today()
+    earliest = today + timedelta(days=cfg.general.lead_days)
+    latest = today + timedelta(days=cfg.general.horizon_days)
+    blackouts = tuple((b.start, b.end) for b in cfg.schedule.blackout)
+    by_code = {dest.code: dest for dest in destinations}
+    plan: list[Query] = []
+    for window in sorted(cfg.travel_windows, key=lambda item: item.depart):
+        if window.depart < earliest or window.return_on > latest:
+            continue
+        length = (window.return_on - window.depart).days
+        rules = TripRules(
+            length_min=length,
+            length_max=length,
+            departure_weekdays=frozenset(),
+            return_weekdays=frozenset(),
+            blackouts=blackouts,
+            window_start=window.depart,
+            window_end=window.depart,
+        )
+        if not trip_allowed(window.depart, length, rules):
+            continue
+        for code in window.destinations:
+            dest = by_code.get(code)
+            if dest is None:
+                continue
+            for origin in origins:
+                haul = haul_for(origin, dest) if haul_for else dest.haul
+                plan.append(
+                    Query(origin, dest, length, rules, haul, window.name, window.max_stops)
                 )
     return plan
 
@@ -159,8 +202,10 @@ def run_scan(
                 sleep(random.uniform(delay.min, delay.max))
             tls.made_call = True
             try:
+                filters = {} if q.max_stops is None else {"max_stops": q.max_stops}
                 fares = provider.search_date_grid(
-                    q.origin, q.dest.code, q.rules.window_start, q.rules.window_end, q.trip_length
+                    q.origin, q.dest.code, q.rules.window_start, q.rules.window_end,
+                    q.trip_length, **filters,
                 )
             except RateLimitedError as e:
                 last_err = str(e)
@@ -182,7 +227,11 @@ def run_scan(
                 if on_progress:
                     on_progress(q, 0, "failed")
                 return
-            valid = [f for f in fares if trip_allowed(f.depart_date, q.trip_length, q.rules)]
+            valid = [
+                f for f in fares
+                if trip_allowed(f.depart_date, q.trip_length, q.rules)
+                and (q.travel_window is None or f.trip_length == q.trip_length)
+            ]
             valid.sort(key=lambda f: f.price)
             kept = valid[: cfg.scan.keep_per_query]
             outcome.fares.extend(ScanFare(query=q, fare=f) for f in kept)

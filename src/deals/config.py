@@ -253,6 +253,30 @@ class FeedsCfg(BaseModel):
     exclude: list[str] = []
 
 
+class TravelWindow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1)
+    depart: date
+    return_on: date
+    destinations: list[str] = Field(min_length=1)
+    max_stops: int = Field(default=1, ge=0, le=2)
+    pto: list[date] = []
+    wfh: list[date] = []
+
+    @model_validator(mode="after")
+    def _validate_window(self) -> "TravelWindow":
+        if not 1 <= (self.return_on - self.depart).days <= 60:
+            raise ValueError("travel window must span 1–60 nights")
+        if len(set(self.destinations)) != len(self.destinations):
+            raise ValueError("travel window destinations must be unique")
+        work_days = self.pto + self.wfh
+        if len(set(work_days)) != len(work_days):
+            raise ValueError("travel window PTO and WFH dates must be distinct")
+        if any(not self.depart <= day <= self.return_on for day in work_days):
+            raise ValueError("travel window PTO and WFH dates must be inside the window")
+        return self
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
     general: GeneralCfg = GeneralCfg()
@@ -262,6 +286,7 @@ class Config(BaseModel):
     thresholds: ThresholdsCfg = ThresholdsCfg()
     scan: ScanCfg = ScanCfg()
     destinations: DestinationsCfg
+    travel_windows: list[TravelWindow] = []
     wide: WideCfg = WideCfg()
     feeds: FeedsCfg = FeedsCfg()
     notify: NotifyCfg = NotifyCfg()
@@ -272,6 +297,19 @@ class Config(BaseModel):
         unknown = set(self.wide.origins) - set(self.origins.airports)
         if unknown:
             raise ValueError(f"wide.origins contains airports not in origins.airports: {sorted(unknown)}")
+        return self
+
+    @model_validator(mode="after")
+    def _travel_windows_valid(self) -> "Config":
+        known = {dest.code for dest in self.destinations.curated}
+        windows = sorted(self.travel_windows, key=lambda window: window.depart)
+        for window in windows:
+            unknown = set(window.destinations) - known
+            if unknown:
+                raise ValueError(f"{window.name}: add {sorted(unknown)} to destinations.curated")
+        for first, second in zip(windows, windows[1:]):
+            if first.return_on >= second.depart:
+                raise ValueError(f"travel windows overlap: {first.name} and {second.name}")
         return self
 
     def data_dir(self, config_path: Path) -> Path:

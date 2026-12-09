@@ -16,7 +16,7 @@ from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
 
 from .config import HAUL_CLASSES, Config, load_config, load_env_file
 from .destinations import curated_destinations, wide_destinations
-from .scan import build_query_plan, run_scan
+from .scan import build_query_plan, build_travel_plan, run_scan
 from .schedule import describe_weekdays
 from .render.table import render_scan_table
 
@@ -63,6 +63,15 @@ def _pair_haul(resolver):
     return lambda origin, dest: resolver.haul(origin, dest.code, dest.cfg.haul)
 
 
+def _plan_scan(cfg, dests, origins, wide, resolver):
+    haul_for = _pair_haul(resolver)
+    if cfg.travel_windows and not wide:
+        return "travel windows", build_travel_plan(cfg, dests, origins, haul_for=haul_for)
+    lengths_limit = cfg.wide.trip_lengths_per_dest if wide else 3
+    plan = build_query_plan(cfg, dests, origins, lengths_limit=lengths_limit, haul_for=haul_for)
+    return ("wide" if wide else "curated"), plan
+
+
 def _load(config_path: Optional[Path]) -> tuple[Config, Path]:
     # .env next to the config file actually in use (repo root for the default
     # config); real env vars take precedence over file values
@@ -88,7 +97,7 @@ def scan(
     open_dash: bool = typer.Option(False, "--open", help="Open the HTML dashboard when done"),
     notify: bool = typer.Option(False, "--notify", help="Push new deals to Telegram"),
 ) -> None:
-    """Scan your curated destination list (or --wide) for deals matching your schedule."""
+    """Scan your travel windows or curated destinations (or use --wide)."""
     cfg, cfg_path = _load(config_path)
 
     if wide and dest:
@@ -114,10 +123,10 @@ def scan(
         console.print(f"[yellow]no destinations to scan (haul filter: {haul})[/]")
         return
 
-    lengths_limit = cfg.wide.trip_lengths_per_dest if wide else 3
-    plan = build_query_plan(
-        cfg, dests, origins, lengths_limit=lengths_limit, haul_for=_pair_haul(resolver)
-    )
+    mode, plan = _plan_scan(cfg, dests, origins, wide, resolver)
+    if not plan and not dry_run:
+        console.print("[yellow]No travel-window queries are in range for this scan.[/]")
+        return
     cap = max_queries or cfg.scan.max_queries
     if len(plan) > cap:
         over_cap = (
@@ -130,12 +139,22 @@ def scan(
         console.print(f"[yellow]{over_cap}[/]")
 
     if dry_run:
-        console.print(f"[bold]{len(plan)} queries[/] across {len(dests)} destinations x {len(origins)} origins:")
+        planned_destinations = len({q.dest.code for q in plan})
+        planned_origins = len({q.origin for q in plan})
+        console.print(
+            f"[bold]{len(plan)} queries[/] across {planned_destinations} destinations "
+            f"and {planned_origins} origins:"
+        )
         for q in plan:
-            console.print(
-                f"  {q.label:<18} window {q.rules.window_start} .. {q.rules.window_end}, "
-                f"dep {describe_weekdays(q.rules.departure_weekdays)}"
-            )
+            if q.travel_window:
+                depart = q.rules.window_start
+                return_on = depart + timedelta(days=q.trip_length)
+                console.print(f"  {q.label} · {depart} to {return_on} · max stops {q.max_stops}")
+            else:
+                console.print(
+                    f"  {q.label:<18} window {q.rules.window_start} .. {q.rules.window_end}, "
+                    f"dep {describe_weekdays(q.rules.departure_weekdays)}"
+                )
         return
 
     provider_obj = _make_provider(cfg)
@@ -168,7 +187,7 @@ def scan(
 
         started = datetime.now()
         outcome = run_scan(
-            cfg, plan, provider_obj, mode="wide" if wide else "curated", on_progress=on_progress
+            cfg, plan, provider_obj, mode=mode, on_progress=on_progress
         )
         finished = datetime.now()
 
@@ -206,6 +225,22 @@ def config_check(config_path: Optional[Path] = CONFIG_OPT) -> None:
     dests, resolver = _resolve_destinations(
         cfg, store, wide=False, only=None, haul=None, primary_origin=cfg.origins.default[0]
     )
+    if cfg.travel_windows:
+        _, plan = _plan_scan(cfg, dests, cfg.origins.default, False, resolver)
+        windows = sorted(cfg.travel_windows, key=lambda window: window.depart)
+        for window in windows:
+            console.print(
+                f"  {window.depart} to {window.return_on} · {window.name} · "
+                f"{len(window.pto)} PTO / {len(window.wfh)} WFH · {', '.join(window.destinations)}"
+            )
+        trip_days = sum((w.return_on - w.depart).days + 1 for w in windows)
+        pto_days = sum(len(w.pto) for w in windows)
+        wfh_days = sum(len(w.wfh) for w in windows)
+        console.print(f"{len(windows)} trips · {trip_days} calendar days · {pto_days} PTO · {wfh_days} WFH")
+        console.print(f"[bold]default scan total: {len(plan)} queries[/] (cap {cfg.scan.max_queries})")
+        store.close()
+        return
+
     total = 0
     for d in dests:
         rules = resolve_rules(cfg, d.cfg, d.haul, today)
@@ -524,7 +559,6 @@ def _start_dashboard_server(var_dir: Path, port: int) -> None:
 def _watch_scan_once(cfg: Config, cfg_path: Path, wide: bool) -> None:
     from .geo import HaulResolver
 
-    mode = "wide" if wide else "curated"
     origins = cfg.wide.origins if (wide and cfg.wide.origins) else cfg.origins.default
     dest_store = _open_store(cfg, cfg_path)  # for the airports table only
     try:
@@ -540,12 +574,12 @@ def _watch_scan_once(cfg: Config, cfg_path: Path, wide: bool) -> None:
                 f"{', '.join(sorted(resolver.missing))}",
                 flush=True,
             )
-        lengths_limit = cfg.wide.trip_lengths_per_dest if wide else 3
-        plan = build_query_plan(
-            cfg, dests, origins, lengths_limit=lengths_limit, haul_for=_pair_haul(resolver)
-        )
+        mode, plan = _plan_scan(cfg, dests, origins, wide, resolver)
     finally:
         dest_store.close()
+    if not plan and cfg.travel_windows and not wide:
+        print("[scan] no travel-window queries in range", flush=True)
+        return
     if len(plan) > cfg.scan.max_queries:
         dropped = len(plan) - cfg.scan.max_queries
         print(
