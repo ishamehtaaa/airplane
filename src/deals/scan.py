@@ -152,9 +152,12 @@ def build_travel_plan(
     by_code = {dest.code: dest for dest in destinations}
     plan: list[Query] = []
     for window in sorted(cfg.travel_windows, key=lambda item: item.depart):
-        if window.depart < earliest or window.return_on > latest:
-            continue
         length = (window.return_on - window.depart).days
+        # Skip a window only when not even its earliest flex departure can be
+        # priced yet; otherwise the reachable part of the flex range is searched.
+        flex_start = window.depart - timedelta(days=window.flex_days)
+        if window.depart < earliest or flex_start + timedelta(days=length) > latest:
+            continue
         rules = TripRules(
             length_min=length,
             length_max=length,

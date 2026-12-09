@@ -4,7 +4,7 @@
 [general]
 currency = "CAD"
 country = "CA"
-horizon_days = 200   # search departures from today+lead_days .. today+horizon_days
+horizon_days = 330   # search out to today+horizon_days (330 = as far as Google Flights prices)
 lead_days = 7        # skip the next week (last-minute fares are rarely deals)
 data_dir = "var"
 

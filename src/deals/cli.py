@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import os
 import random
-import subprocess
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -95,7 +94,6 @@ def scan(
     dry_run: bool = typer.Option(False, "--dry-run", help="Print the query plan and exit (no Google calls)"),
     no_cache: bool = typer.Option(False, "--no-cache", help="Skip the response cache and query Google fresh"),
     show_all: bool = typer.Option(False, "--all", help="Show every fare found, not just deals"),
-    open_dash: bool = typer.Option(False, "--open", help="Open the HTML dashboard when done"),
     notify: bool = typer.Option(False, "--notify", help="Push new deals to Telegram"),
 ) -> None:
     """Scan your travel windows or curated destinations (or use --wide)."""
@@ -202,10 +200,6 @@ def scan(
     if notify:
         _notify_new_deals(cfg, store, outcome, baselines)
 
-    dash_path = cfg.data_dir(cfg_path) / "dashboard.html"
-    console.print(f"[dim]dashboard: {dash_path}[/]")
-    if open_dash:
-        subprocess.run(["open", str(dash_path)], check=False)
 
 
 @config_app.command("check")
@@ -302,23 +296,18 @@ def destinations(
 
 
 @app.command()
-def dashboard(
-    config_path: Optional[Path] = CONFIG_OPT,
-    open_dash: bool = typer.Option(False, "--open", help="Open in the browser"),
-) -> None:
-    """Regenerate the HTML dashboard from the latest stored scan."""
-    from .render.dashboard import render_dashboard
+def dashboard(config_path: Optional[Path] = CONFIG_OPT) -> None:
+    """Rebuild var/dashboard.json (what the website's flights page shows)
+    from the latest stored scan."""
+    from .render.dashboard import write_dashboard
 
     cfg, cfg_path = _load(config_path)
     store = _open_store(cfg, cfg_path)
-    out = cfg.data_dir(cfg_path) / "dashboard.html"
-    result = render_dashboard(cfg, store, out)
+    result = write_dashboard(cfg, store, cfg.data_dir(cfg_path) / "dashboard.json")
     if result is None:
         console.print("[yellow]no scans recorded yet — run `deals scan` first[/]")
         raise typer.Exit(1)
-    console.print(f"dashboard written to {result}")
-    if open_dash:
-        subprocess.run(["open", str(result)], check=False)
+    console.print(f"dashboard data written to {result}")
 
 
 @app.command()
@@ -491,7 +480,7 @@ def watch(
     from_hour: int = typer.Option(6, min=0, max=23, help="No scans before this local hour"),
     to_hour: int = typer.Option(23, min=0, max=23, help="No scans at/after this local hour"),
     wide_every: int = typer.Option(0, help="Every Nth scan is a wide sweep (0 = never)"),
-    serve: int = typer.Option(0, "--serve", help="Serve the dashboard over HTTP on this port (0 = off)"),
+    serve: int = typer.Option(0, "--serve", help="Serve the dashboard data (/data.json) over HTTP on this port (0 = off)"),
 ) -> None:
     """Run forever: scan + notify on a schedule. Designed for a container.
 
@@ -503,6 +492,15 @@ def watch(
         raise typer.Exit(1)
     cfg, cfg_path = _load(config_path)  # a bad config at startup still exits loudly
     if serve:
+        # rebuild from stored scans first, so the page has data (and fresh
+        # wording after a deploy) before the next scan finishes
+        from .render.dashboard import write_dashboard
+
+        store = _open_store(cfg, cfg_path)
+        try:
+            write_dashboard(cfg, store, cfg.data_dir(cfg_path) / "dashboard.json")
+        finally:
+            store.close()
         _start_dashboard_server(cfg.data_dir(cfg_path), serve)
     n = 0
     while True:
@@ -532,22 +530,23 @@ def watch(
 
 
 def _start_dashboard_server(var_dir: Path, port: int) -> None:
-    """Serve ONLY the dashboard page — never the db or cache files beside it."""
+    """Serve ONLY /data.json (read server-side by the website's flights page),
+    never the db or cache files beside it."""
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path.split("?")[0] not in ("/", "/dashboard.html", "/index.html"):
+            if self.path.split("?")[0] != "/data.json":
                 self.send_error(404)
                 return
-            page = var_dir / "dashboard.html"
+            page = var_dir / "dashboard.json"
             if not page.exists():
                 self.send_error(503, "no scan recorded yet")
                 return
             body = page.read_bytes()
             self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -557,7 +556,7 @@ def _start_dashboard_server(var_dir: Path, port: int) -> None:
 
     httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True, name="dashboard-http").start()
-    print(f"[watch] dashboard being served on port {port}", flush=True)
+    print(f"[watch] dashboard data served at :{port}/data.json", flush=True)
 
 
 def _watch_scan_once(cfg: Config, cfg_path: Path, wide: bool) -> None:
@@ -887,7 +886,7 @@ def _open_store(cfg: Config, cfg_path: Path):
 
 def _record_and_refresh(cfg, cfg_path, store, outcome, provider_name, started, finished) -> None:
     from .links import fare_link
-    from .render.dashboard import render_dashboard
+    from .render.dashboard import write_dashboard
 
     config_hash = hashlib.sha256(cfg.model_dump_json().encode()).hexdigest()[:16]
     store.record_scan(
@@ -898,7 +897,7 @@ def _record_and_refresh(cfg, cfg_path, store, outcome, provider_name, started, f
         finished_at=finished,
         deep_link_for=lambda f: fare_link(f, cfg.general.country),
     )
-    render_dashboard(cfg, store, cfg.data_dir(cfg_path) / "dashboard.html")
+    write_dashboard(cfg, store, cfg.data_dir(cfg_path) / "dashboard.json")
 
 
 def _make_provider(cfg: Config):

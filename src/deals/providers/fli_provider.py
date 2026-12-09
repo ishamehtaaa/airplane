@@ -23,11 +23,12 @@ from fli.search.exceptions import SearchHTTPError
 
 from .base import FareResult, ProviderError, RateLimitedError
 
-# fli refuses searches further out than this (Google Flights limit).
-MAX_DAYS_AHEAD = 305
+# Google Flights prices round trips whose return is at most ~330 days out
+# (checked Dec 2026: return at +330 priced, +334 empty).
+MAX_DAYS_AHEAD = 331
 
 # Google throttles cloud-server IPs, so on the server Google Flights requests go
-# through a proxy (e.g. socks5h://172.18.0.1:40001, a relay to Cloudflare WARP).
+# through a proxy (e.g. socks5h://warp:1080, Cloudflare WARP).
 # A dedicated variable rather than HTTPS_PROXY: only these requests use it, and
 # Telegram/feeds/radar (httpx, which can't speak SOCKS without extras) don't.
 PROXY_ENV = "FLIGHTS_PROXY"

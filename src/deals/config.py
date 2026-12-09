@@ -49,7 +49,7 @@ class GeneralCfg(BaseModel):
     model_config = ConfigDict(extra="forbid")
     currency: str = "CAD"
     country: str = "CA"
-    horizon_days: int = Field(default=120, ge=14, le=300)
+    horizon_days: int = Field(default=330, ge=14, le=330)
     lead_days: int = Field(default=7, ge=0, le=60)
     data_dir: str = "var"
 

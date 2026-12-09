@@ -40,11 +40,11 @@ jobs:
 
             docker compose up -d --build --no-deps flight-deals
             for i in $(seq 1 20); do
-              # The dashboard returns 503 until the first scan produces HTML.
+              # /data.json returns 503 until the first scan has produced data.
               if docker compose exec -T flight-deals python -c '
             from http.client import HTTPConnection
             connection = HTTPConnection("127.0.0.1", 8080, timeout=2)
-            connection.request("GET", "/")
+            connection.request("GET", "/data.json")
             raise SystemExit(connection.getresponse().status not in (200, 503))
             ' >/dev/null 2>&1; then
                 echo "deployed flight-deals $(git -C "$AIRPLANE_DIR" rev-parse --short HEAD)"

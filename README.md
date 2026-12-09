@@ -11,8 +11,7 @@ flag fares that are genuinely below typical — not just below an arbitrary numb
 ## Usage
 
 ```bash
-uv run deals scan                    # scan your curated list, print deals, update dashboard
-uv run deals scan --open             # …and open the HTML dashboard when done
+uv run deals scan                    # scan your travel windows, print deals, update dashboard data
 uv run deals scan --wide             # sweep the built-in ~120-destination list
 uv run deals scan --dest NRT --dest LHR   # just these curated destinations
 uv run deals scan --haul short            # only short-haul destinations (also works with radar)
@@ -20,7 +19,7 @@ uv run deals scan --origin YVR --origin YXX
 uv run deals scan --dry-run          # show the query plan, no Google calls
 uv run deals scan --all              # show every fare kept, not just deals
 
-uv run deals dashboard --open        # regenerate + open the dashboard from the last scan
+uv run deals dashboard               # rebuild var/dashboard.json from the last scan
 uv run deals history YVR-NRT         # cheapest observed price per scan for a route
 uv run deals destinations            # each destination with distance (km) + computed haul
 uv run deals destinations --wide --haul long   # …for the wide list, filtered by haul
@@ -59,8 +58,9 @@ compare fares on the exact dates in each window, subject to the lead time,
 rolling search horizon, and blackouts. Travel windows allow at most one stop by
 default. Set `max_stops = 0` in a window to search for nonstop flights only.
 `--wide` still runs the general sweep.
-The dashboard's **Trip window** filter lets you compare destinations on the same
-dates. PTO and WFH dates stay in the config and are excluded from the dashboard.
+Each window also prices departures `flex_days` (default 3) either side of its
+dates, and the dashboard points out cheaper ones. Windows are searched as soon
+as Google Flights prices them (returns up to about 330 days out).
 
 Trip calendar days include both endpoints. The return date sent to Google
 Flights is the departure date of the flight home. Check arrival dates and
@@ -79,8 +79,9 @@ stop counts on the itinerary before choosing a fare.
    rules are filtered client-side, and the cheapest valid dates are kept.
 3. Results are stored in `var/deals.db`; deal scoring compares against your own
    90-day price history per route once enough scans exist.
-4. Output: terminal table + self-contained `var/dashboard.html` (sortable, price
-   sparklines, Google Flights booking links, works offline).
+4. Output: terminal table + `var/dashboard.json`: per-trip verdicts, price
+   movement, cheaper nearby dates and booking links. The website's `/flights`
+   page (also `deals.ishamehta.ca`, owner login) displays it; this repo has no UI.
 
 Queries run across `scan.workers` threads (default 4; fli enforces a global
 10 req/s ceiling regardless), are jitter-delayed per worker, capped
@@ -112,8 +113,8 @@ Setup:
 
 Pushes to `main` run the GitHub Actions **deploy** workflow. You can also run
 it from the Actions tab on `main`. It updates the production checkout,
-rebuilds the `flight-deals` service, and checks its dashboard server on port
-8080. Price history remains in the existing `deals_data` volume.
+rebuilds the `flight-deals` service, and checks that it serves `/data.json` on
+port 8080. Price history remains in the existing `deals_data` volume.
 
 Set `SSH_HOST`, `SSH_USER`, and `SSH_KEY` in this repository's Actions
 secrets. The workflow expects the production Compose checkout at `~/deploy`
@@ -131,9 +132,13 @@ docker compose logs -f flight-deals        # watch it work
 
 Price history lives in the `deals_data` volume; rebuilds never touch it.
 
-The container also serves the dashboard on port 8080 (`watch --serve 8080`):
-only `dashboard.html` is exposed — the db and cache stay private. Caddy proxies
-it at `deals.ishamehta.ca` (needs a DNS A record pointing at the VM).
+The container serves the dashboard data on port 8080 (`watch --serve 8080`):
+only `/data.json` is exposed, on the internal Docker network, and the db and
+cache stay private. The website reads it for its `/flights` page, which Caddy
+also serves at `deals.ishamehta.ca`.
+
+To see the page locally, run the website with
+`FLIGHTS_DATA_PATH=../airplane/var/dashboard.json npm run dev` and open `/flights`.
 
 ## Radar: free wide coverage from cached prices
 
@@ -195,4 +200,4 @@ uv sync
 
 Layout: `src/deals/` — `schedule.py` (pure date rules), `scan.py` (query planning +
 execution), `providers/` (fli behind an interface + file cache), `store.py` (SQLite),
-`scoring.py` (deal logic), `render/` (rich table + HTML dashboard).
+`scoring.py` (deal logic), `render/` (rich table + dashboard data).

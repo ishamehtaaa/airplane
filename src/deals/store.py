@@ -318,6 +318,29 @@ class Store:
             )
         return out
 
+    def itinerary_histories(
+        self, days: int = 120
+    ) -> dict[tuple[str, str, str, str], list[tuple[str, int]]]:
+        """(origin, dest, depart, return) -> [(scan started_at, price_cents)],
+        oldest first: how one exact trip's price has moved scan to scan."""
+        cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+        rows = self.conn.execute(
+            """
+            SELECT r.origin, r.dest, r.depart_date, r.return_date, s.started_at,
+                   MIN(r.price_cents) AS cents
+            FROM results r JOIN scans s ON s.id = r.scan_id
+            WHERE s.started_at >= ?
+            GROUP BY r.origin, r.dest, r.depart_date, r.return_date, s.id
+            ORDER BY s.started_at
+            """,
+            (cutoff,),
+        ).fetchall()
+        out: dict[tuple[str, str, str, str], list[tuple[str, int]]] = {}
+        for row in rows:
+            key = (row["origin"], row["dest"], row["depart_date"], row["return_date"])
+            out.setdefault(key, []).append((row["started_at"], row["cents"]))
+        return out
+
     # -- airports: IATA coordinates for distance-derived haul (see geo.py) ---
 
     def airport(self, iata: str) -> sqlite3.Row | None:
