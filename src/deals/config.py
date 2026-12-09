@@ -260,6 +260,9 @@ class TravelWindow(BaseModel):
     return_on: date
     destinations: list[str] = Field(min_length=1)
     max_stops: int = Field(default=1, ge=0, le=2)
+    # Also price departures this many days either side of `depart` (same
+    # Google query, so free) and suggest them when cheaper. 0 = exact dates only.
+    flex_days: int = Field(default=3, ge=0, le=7)
     pto: list[date] = []
     wfh: list[date] = []
 

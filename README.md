@@ -165,9 +165,6 @@ are hints, not bookable fares — always verify, which is what `--confirm` is fo
   different backend (fast-flights, SerpAPI) can be swapped in without touching
   the rest.
 - Prices are requested in CAD for all origins, including SEA.
-- Costco Travel has no API and aggressive bot protection, so dashboard rows for
-  Costco-packaged markets (Hawaii, Mexico, Caribbean…) just link to
-  costcotravel.ca for a manual look.
 
 ## Deal-blog feeds (mistake fares & flash sales)
 
@@ -194,7 +191,6 @@ loop iteration — even during hours when price scans are skipped.
 
 ```bash
 uv sync
-uv run pytest
 ```
 
 Layout: `src/deals/` — `schedule.py` (pure date rules), `scan.py` (query planning +

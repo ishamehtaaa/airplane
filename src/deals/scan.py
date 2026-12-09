@@ -72,6 +72,10 @@ class Query:
     haul: str = "medium"  # of this (origin, dest) pair; price caps/scoring use it
     travel_window: str | None = None
     max_stops: int | None = None
+    # Travel windows only: the exact departure the trip is planned around. The
+    # query's grid spans a few days either side (same request, no extra cost)
+    # so cheaper neighbouring departures can be suggested.
+    target_depart: date | None = None
 
     @property
     def label(self) -> str:
@@ -84,6 +88,15 @@ class ScanFare:
     query: Query
     fare: FareResult
 
+    @property
+    def is_flex(self) -> bool:
+        """A travel-window fare on dates other than the window's own."""
+        q = self.query
+        return q.target_depart is not None and (
+            self.fare.depart_date != q.target_depart
+            or self.fare.trip_length != q.trip_length
+        )
+
 
 @dataclass
 class ScanOutcome:
@@ -92,6 +105,10 @@ class ScanOutcome:
     failures: list[tuple[Query, str]] = field(default_factory=list)
     queries_planned: int = 0
     queries_run: int = 0
+    # Queries that came back with no prices at all. For popular routes this
+    # almost never happens legitimately: a scan where every query is empty
+    # usually means Google is silently blocking the caller.
+    queries_empty: int = 0
 
 
 def build_query_plan(
@@ -144,8 +161,8 @@ def build_travel_plan(
             departure_weekdays=frozenset(),
             return_weekdays=frozenset(),
             blackouts=blackouts,
-            window_start=window.depart,
-            window_end=window.depart,
+            window_start=max(earliest, window.depart - timedelta(days=window.flex_days)),
+            window_end=window.depart + timedelta(days=window.flex_days),
         )
         if not trip_allowed(window.depart, length, rules):
             continue
@@ -156,9 +173,24 @@ def build_travel_plan(
             for origin in origins:
                 haul = haul_for(origin, dest) if haul_for else dest.haul
                 plan.append(
-                    Query(origin, dest, length, rules, haul, window.name, window.max_stops)
+                    Query(
+                        origin, dest, length, rules, haul, window.name,
+                        window.max_stops, target_depart=window.depart,
+                    )
                 )
     return plan
+
+
+def _window_keep(valid: list[FareResult], target: date) -> list[FareResult]:
+    """Travel-window query: keep the fare on the window's exact dates, plus the
+    cheapest neighbouring departure if it beats it (or if the exact date has
+    no fare). `valid` is sorted cheapest first."""
+    exact = next((f for f in valid if f.depart_date == target), None)
+    best = valid[0] if valid else None
+    kept = [exact] if exact else []
+    if best is not None and best is not exact and (exact is None or best.price < exact.price):
+        kept.append(best)
+    return kept
 
 
 def run_scan(
@@ -227,13 +259,18 @@ def run_scan(
                 if on_progress:
                     on_progress(q, 0, "failed")
                 return
+            if not fares:
+                outcome.queries_empty += 1
             valid = [
                 f for f in fares
                 if trip_allowed(f.depart_date, q.trip_length, q.rules)
                 and (q.travel_window is None or f.trip_length == q.trip_length)
             ]
             valid.sort(key=lambda f: f.price)
-            kept = valid[: cfg.scan.keep_per_query]
+            if q.target_depart is not None:
+                kept = _window_keep(valid, q.target_depart)
+            else:
+                kept = valid[: cfg.scan.keep_per_query]
             outcome.fares.extend(ScanFare(query=q, fare=f) for f in kept)
             if on_progress:
                 on_progress(q, len(kept), "ok")

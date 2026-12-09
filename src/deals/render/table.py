@@ -67,10 +67,16 @@ def render_scan_table(
         else:
             vs_median = f"[red]{-s.history_pct:.0f}% above[/]"
         badge = "[bold green]DEAL[/]" if s.is_deal(pct) else ""
+        dates = fmt_dates(f.depart_date, f.return_date, f.trip_length)
+        if sf.is_flex:
+            shift = (f.depart_date - sf.query.target_depart).days
+            dates += f"\n[dim]flex: {shift:+d}d vs {sf.query.travel_window}[/]"
+        elif sf.query.travel_window:
+            dates += f"\n[dim]{sf.query.travel_window}[/]"
         table.add_row(
             sf.query.dest.name,
             f"{f.origin}→{f.dest}",
-            fmt_dates(f.depart_date, f.return_date, f.trip_length),
+            dates,
             fmt_price(f.price, f.currency),
             vs_median,
             fmt_price(s.price_per_day, f.currency),
@@ -78,6 +84,13 @@ def render_scan_table(
         )
 
     console.print(table)
+    if outcome.queries_run and outcome.queries_empty == outcome.queries_run:
+        console.print(
+            f"[bold red]All {outcome.queries_run} queries came back with no prices.[/] "
+            "Google is probably blocking or rate-limiting this machine."
+        )
+    elif outcome.queries_empty:
+        console.print(f"[yellow]{outcome.queries_empty} queries came back with no prices.[/]")
     if outcome.failures:
         console.print(f"[yellow]{len(outcome.failures)} route quer{'ies' if len(outcome.failures) != 1 else 'y'} failed:[/]")
         for q, err in outcome.failures:

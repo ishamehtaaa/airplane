@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import random
 import subprocess
 import time
@@ -147,9 +148,12 @@ def scan(
         )
         for q in plan:
             if q.travel_window:
-                depart = q.rules.window_start
+                depart = q.target_depart
                 return_on = depart + timedelta(days=q.trip_length)
-                console.print(f"  {q.label} · {depart} to {return_on} · max stops {q.max_stops}")
+                console.print(
+                    f"  {q.label} · {depart} to {return_on} · max stops {q.max_stops}"
+                    f" · flex {q.rules.window_start:%b %d}–{q.rules.window_end:%b %d}"
+                )
             else:
                 console.print(
                     f"  {q.label:<18} window {q.rules.window_start} .. {q.rules.window_end}, "
@@ -589,7 +593,8 @@ def _watch_scan_once(cfg: Config, cfg_path: Path, wide: bool) -> None:
         )
         plan = plan[: cfg.scan.max_queries]
 
-    print(f"[scan] {mode}: {len(plan)} queries from {'/'.join(origins)}", flush=True)
+    via = " via FLIGHTS_PROXY" if os.environ.get("FLIGHTS_PROXY", "").strip() else ""
+    print(f"[scan] {mode}: {len(plan)} queries from {'/'.join(origins)}{via}", flush=True)
     provider = _make_provider(cfg)  # no cache wrapper: scheduled runs want fresh prices
 
     started = datetime.now()
@@ -598,6 +603,12 @@ def _watch_scan_once(cfg: Config, cfg_path: Path, wide: bool) -> None:
 
     for q, err in outcome.failures[:10]:
         print(f"[scan] {q.label} failed: {err}", flush=True)
+    if outcome.queries_run and outcome.queries_empty == outcome.queries_run:
+        print(
+            f"[scan] WARNING: all {outcome.queries_run} queries came back with no prices. "
+            "Google is likely blocking this host; the dashboard keeps the last good scan.",
+            flush=True,
+        )
     if len(outcome.failures) > 10:
         print(f"[scan] …and {len(outcome.failures) - 10} more failures", flush=True)
 
@@ -611,7 +622,7 @@ def _watch_scan_once(cfg: Config, cfg_path: Path, wide: bool) -> None:
     mins = (finished - started).total_seconds() / 60
     print(
         f"[scan] done in {mins:.1f}m: {len(outcome.fares)} fares kept, "
-        f"{len(outcome.failures)} failures",
+        f"{len(outcome.failures)} failures, {outcome.queries_empty} empty",
         flush=True,
     )
 
@@ -813,6 +824,8 @@ def _notify_new_deals(cfg: Config, store, outcome, baselines) -> None:
     pct = cfg.thresholds.below_median_pct
     alerts, keys = [], []
     for sf in outcome.fares:
+        if sf.is_flex:  # off-window dates are dashboard suggestions, not alerts
+            continue
         f = sf.fare
         s = score(f, sf.query.haul, cfg.thresholds, baselines.get((f.origin, f.dest, f.trip_length)))
         if not s.is_deal(pct):

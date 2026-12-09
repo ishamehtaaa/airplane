@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS scans (
   provider TEXT NOT NULL,
   config_hash TEXT NOT NULL,
   queries_planned INTEGER,
-  queries_failed INTEGER
+  queries_failed INTEGER,
+  queries_empty INTEGER
 );
 CREATE TABLE IF NOT EXISTS results (
   id INTEGER PRIMARY KEY,
@@ -100,6 +101,11 @@ class Store:
             self.conn.commit()
         except sqlite3.OperationalError:
             pass  # duplicate column name: already present
+        try:
+            self.conn.execute("ALTER TABLE scans ADD COLUMN queries_empty INTEGER")
+            self.conn.commit()
+        except sqlite3.OperationalError:
+            pass
 
     def close(self) -> None:
         self.conn.close()
@@ -115,7 +121,7 @@ class Store:
     ) -> int:
         cur = self.conn.execute(
             "INSERT INTO scans (started_at, finished_at, mode, provider, config_hash,"
-            " queries_planned, queries_failed) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            " queries_planned, queries_failed, queries_empty) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 started_at.isoformat(timespec="seconds"),
                 finished_at.isoformat(timespec="seconds"),
@@ -124,6 +130,7 @@ class Store:
                 config_hash,
                 outcome.queries_planned,
                 len(outcome.failures),
+                getattr(outcome, "queries_empty", 0),
             ),
         )
         scan_id = cur.lastrowid
@@ -208,6 +215,19 @@ class Store:
 
     def latest_scan(self) -> tuple[sqlite3.Row, list[sqlite3.Row]] | None:
         scan = self.conn.execute("SELECT * FROM scans ORDER BY id DESC LIMIT 1").fetchone()
+        if scan is None:
+            return None
+        results = self.conn.execute(
+            "SELECT * FROM results WHERE scan_id = ? ORDER BY price_cents", (scan["id"],)
+        ).fetchall()
+        return scan, results
+
+    def latest_good_scan(self) -> tuple[sqlite3.Row, list[sqlite3.Row]] | None:
+        """Most recent scan that produced at least one fare."""
+        scan = self.conn.execute(
+            "SELECT * FROM scans s WHERE EXISTS (SELECT 1 FROM results r WHERE r.scan_id = s.id)"
+            " ORDER BY id DESC LIMIT 1"
+        ).fetchone()
         if scan is None:
             return None
         results = self.conn.execute(

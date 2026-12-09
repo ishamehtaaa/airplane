@@ -6,6 +6,7 @@ normalized into FareResult so the rest of the app never sees fli types.
 
 from __future__ import annotations
 
+import os
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -25,6 +26,27 @@ from .base import FareResult, ProviderError, RateLimitedError
 # fli refuses searches further out than this (Google Flights limit).
 MAX_DAYS_AHEAD = 305
 
+# Google throttles cloud-server IPs, so on the server Google Flights requests go
+# through a proxy (e.g. socks5h://172.18.0.1:40001, a relay to Cloudflare WARP).
+# A dedicated variable rather than HTTPS_PROXY: only these requests use it, and
+# Telegram/feeds/radar (httpx, which can't speak SOCKS without extras) don't.
+PROXY_ENV = "FLIGHTS_PROXY"
+
+
+def _route_through_proxy(client, proxy: str) -> None:
+    """Make fli's shared client open every per-thread session via `proxy`."""
+    if getattr(client, "_deals_proxy", None) == proxy:
+        return
+    make_session = type(client)._session
+
+    def session():
+        s = make_session(client)
+        s.proxies = {"http": proxy, "https": proxy}
+        return s
+
+    client._session = session
+    client._deals_proxy = proxy
+
 
 class FliProvider:
     name = "fli"
@@ -33,6 +55,9 @@ class FliProvider:
         self.currency = currency
         self.country = country
         self._client = SearchDates()
+        proxy = os.environ.get(PROXY_ENV, "").strip()
+        if proxy:
+            _route_through_proxy(self._client.client, proxy)
 
     def _airport(self, code: str) -> Airport:
         try:
