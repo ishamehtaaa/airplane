@@ -39,17 +39,6 @@ long = { min = 10, max = 14 }    # Asia, Europe, South America…
 short_max_km = 2800    # DEN, ANC, the West Coast…
 medium_max_km = 5500   # Hawaii, Mexico, the East Coast…
 
-[thresholds]
-# A fare is a DEAL if it's under the absolute price for its haul class (in CAD)…
-max_price = { short = 500, medium = 650, long = 1200 }
-# …or at least this % below the historical median you've seen for the route:
-below_median_pct = 25
-# Distinct scan days of history needed per route+trip-length before the median rule applies:
-min_history_points = 5
-# With enough history, a fare under max_price only counts as a deal if it isn't
-# above the route's historical median (routinely-cheap routes stop being permanent deals):
-abs_requires_history_ok = true
-
 [scan]
 delay_seconds = { min = 2.0, max = 4.0 }   # politeness jitter between Google queries
 cache_ttl_hours = 6
@@ -68,22 +57,6 @@ telegram_chat_id = ""
 renotify_drop_pct = 5   # re-alert a known deal only if it drops another 5%
 max_lines = 20          # deals per Telegram message (extras roll into follow-up messages)
 
-[dashboard]
-# What the website's flights page shows (via var/dashboard.json).
-stale_after_hours = 12    # flag the scan as stale after this long
-min_change = 1            # ignore price moves smaller than this (CAD)
-lowest_after_scans = 3    # "lowest tracked" needs at least this many prices for the trip
-other_shown = 10          # fares outside your trips listed before "show all"
-other_max = 100           # fares outside your trips included at all
-calendar_months = 0       # months in the calendar; 0 = through the last trip / pricing horizon
-open_levels = ["book", "soon"]   # trip cards open on load with these statuses
-
-# Days before departure when fares tend to be lowest; drawn on each trip's booking timeline.
-[dashboard.sweet_spot]
-short = { min = 21, max = 75 }
-medium = { min = 45, max = 120 }
-long = { min = 60, max = 210 }
-
 [radar]
 # `deals radar` sweeps cached Aviasales prices (Travelpayouts Data API) to find
 # routes worth confirming, so scarce Google Flights queries are only spent on
@@ -92,121 +65,9 @@ long = { min = 60, max = 210 }
 # token = ""
 # months_ahead = 6   # calendar months of cached prices to sweep (1-12)
 
-# NOTE: [thresholds], [dashboard], [destinations] and [[travel_windows]] are now
-# edited on the website (/flights/settings) and stored in var/settings.json.
-# What's below only seeds that file the first time; it's about to be removed.
-
-[destinations]
-# Your curated list — scanned by default. ~20-50 places you'd actually go.
-# Optional per-destination overrides: haul, trip_length, departure_weekdays.
-curated = [
-    # short haul
-    { code = "LAX", name = "Los Angeles" },
-    { code = "SFO", name = "San Francisco" },
-    { code = "SAN", name = "San Diego" },
-    { code = "LAS", name = "Las Vegas" },
-    { code = "PHX", name = "Phoenix" },
-
-    # medium haul
-    { code = "HNL", name = "Honolulu" },
-    { code = "OGG", name = "Maui" },
-    { code = "CUN", name = "Cancún" },
-    { code = "PVR", name = "Puerto Vallarta" },
-    { code = "SJD", name = "Cabo" },
-    { code = "MEX", name = "Mexico City" },
-    { code = "YYZ", name = "Toronto" },
-    { code = "JFK", name = "New York" },
-
-    # long haul
-    { code = "NRT", name = "Tokyo" },
-    { code = "ICN", name = "Seoul" },
-    { code = "BKK", name = "Bangkok" },
-    { code = "SIN", name = "Singapore" },
-    { code = "LHR", name = "London" },
-    { code = "CDG", name = "Paris" },
-    { code = "BCN", name = "Barcelona" },
-    { code = "FCO", name = "Rome" },
-    { code = "LIR", name = "Liberia, Costa Rica" },
-    { code = "SJO", name = "San José, Costa Rica" },
-    { code = "GUA", name = "Guatemala City" },
-    { code = "PTY", name = "Panama City" },
-    { code = "KEF", name = "Reykjavík" },
-    { code = "DUB", name = "Dublin" },
-    { code = "AMS", name = "Amsterdam" },
-    { code = "ZRH", name = "Zürich" },
-    { code = "FRA", name = "Frankfurt" },
-    { code = "HND", name = "Tokyo Haneda" },
-    { code = "KIX", name = "Osaka" },
-    { code = "TPE", name = "Taipei" },
-    { code = "LIH", name = "Kauaʻi" },
-    { code = "KOA", name = "Kona" },
-    { code = "NAN", name = "Nadi, Fiji" },
-]
-
-# Default scans compare these airport choices on the same dates.
-# Edit any destinations list below using codes from [destinations].curated.
-# The return date is the Google Flights return-leg departure date.
-[[travel_windows]]
-name = "February long weekend"
-depart = 2027-02-10
-return_on = 2027-02-15
-destinations = ["LIR", "SJO", "GUA", "PTY"]
-pto = [2027-02-10, 2027-02-12]
-wfh = [2027-02-11]
-
-[[travel_windows]]
-name = "March break"
-depart = 2027-03-20
-return_on = 2027-03-28
-destinations = ["NRT", "HND", "KIX", "ICN", "TPE"]
-pto = [2027-03-22, 2027-03-23, 2027-03-24, 2027-03-25]
-
-[[travel_windows]]
-name = "May long weekend"
-depart = 2027-05-20
-return_on = 2027-05-25
-destinations = ["KEF", "AMS", "DUB", "LHR", "CDG"]
-pto = [2027-05-21, 2027-05-25]
-wfh = [2027-05-20]
-
-[[travel_windows]]
-name = "Canada Day"
-depart = 2027-06-30
-return_on = 2027-07-05
-destinations = ["DUB", "LHR", "AMS", "KEF", "CDG"]
-pto = [2027-06-30, 2027-07-02]
-wfh = [2027-07-05]
-
-[[travel_windows]]
-name = "B.C. Day"
-depart = 2027-07-29
-return_on = 2027-08-03
-destinations = ["CDG", "AMS", "LHR", "ZRH", "FRA"]
-pto = [2027-07-30, 2027-08-03]
-wfh = [2027-07-29]
-
-[[travel_windows]]
-name = "Labour Day"
-depart = 2027-09-04
-return_on = 2027-09-12
-destinations = ["ICN", "TPE", "NRT", "HND", "KIX", "NAN"]
-pto = [2027-09-07, 2027-09-08, 2027-09-09, 2027-09-10]
-
-[[travel_windows]]
-name = "Thanksgiving"
-depart = 2027-10-07
-return_on = 2027-10-12
-destinations = ["LHR", "DUB", "AMS", "CDG", "LIR", "SJO", "PTY"]
-pto = [2027-10-08, 2027-10-12]
-wfh = [2027-10-07]
-
-[[travel_windows]]
-name = "Remembrance Day"
-depart = 2027-11-10
-return_on = 2027-11-15
-destinations = ["HNL", "OGG", "LIH", "KOA", "LIR", "SJO"]
-pto = [2027-11-10, 2027-11-12]
-wfh = [2027-11-15]
+# Your places, trips and limits ([destinations], [[travel_windows]],
+# [thresholds], [dashboard]) are not in this file: edit them on the website at
+# /flights/settings. They're stored in var/settings.json on the server.
 
 [wide]
 # `deals scan --wide` sweeps the built-in ~120-destination list instead.
