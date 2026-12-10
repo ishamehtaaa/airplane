@@ -8,7 +8,7 @@ from rich.console import Console
 from rich.table import Table
 
 from ..config import Config
-from ..scan import ScanOutcome
+from ..scan import ScanOutcome, window_highlights
 from ..scoring import DealScore, rank_key, score
 
 CURRENCY_PREFIX = {"CAD": "C$", "USD": "US$", "EUR": "€", "GBP": "£"}
@@ -32,7 +32,7 @@ def render_scan_table(
 ) -> None:
     baselines = baselines or {}
     scored: list[tuple] = []
-    for sf in outcome.fares:
+    for sf in window_highlights(outcome.fares):
         s = score(
             sf.fare,
             sf.query.haul,

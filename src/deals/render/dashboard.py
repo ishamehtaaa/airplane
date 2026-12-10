@@ -21,7 +21,7 @@ from ..scoring import rank_key, score
 from ..store import Store
 from .table import fmt_price
 
-SCHEMA = 2
+SCHEMA = 3
 
 
 def _fare_from_row(r: sqlite3.Row) -> FareResult:
@@ -214,24 +214,14 @@ def _build_windows(cfg: Config, rows: list[dict], today: date) -> list[dict]:
         for group in by_route.values():
             group.sort(key=lambda r: r["shift"])
             exact = next((r for r in group if r["shift"] == 0), None)
-            cheapest = min(group, key=lambda r: r["price_num"])
-            base = dict(exact or cheapest)  # exact dates not priced: show the nearest alternative
+            base = dict(exact or min(group, key=lambda r: r["price_num"]))  # exact dates unpriced: nearest stand-in
+            # Every priced departure in the flex range: one cell per day on the page.
             base["flex"] = [
-                {"shift": r["shift"], "price": r["price"], "price_num": r["price_num"], "link": r["link"]}
+                {k: r[k] for k in ("shift", "depart", "return", "price", "price_num", "is_deal", "deal_by", "link")}
                 for r in group
             ]
-            base["best_flex"] = None
-            if cheapest["shift"] != base["shift"] and cheapest["price_num"] < base["price_num"]:
-                base["best_flex"] = {
-                    "shift": cheapest["shift"],
-                    "price": cheapest["price"],
-                    "price_num": cheapest["price_num"],
-                    "save": fmt_price(Decimal(str(base["price_num"] - cheapest["price_num"])), cfg.general.currency),
-                    "save_num": base["price_num"] - cheapest["price_num"],
-                    "link": cheapest["link"],
-                }
             fares.append(base)
-        fares.sort(key=lambda r: r["price_num"])
+        fares.sort(key=lambda r: min(p["price_num"] for p in r["flex"]))
 
         priced = {r["dest"] for r in fares}
         best = fares[0] if fares else None
@@ -272,10 +262,10 @@ def _build_windows(cfg: Config, rows: list[dict], today: date) -> list[dict]:
                     "opens": (w.return_on - timedelta(days=cfg.general.horizon_days)).isoformat(),
                 },
                 "best": best,
-                "cheapest_flex": min(
-                    (r["best_flex"] | {"dest_name": r["dest_name"]} for r in fares
-                     if r["best_flex"] and best and r["best_flex"]["price_num"] < best["price_num"]),
-                    key=lambda f: f["price_num"], default=None),
+                # The cheapest cell in the trip's grid, any destination, any flex day.
+                "cheapest": min(
+                    ({**p, "dest": r["dest"], "dest_name": r["dest_name"]} for r in fares for p in r["flex"]),
+                    key=lambda p: p["price_num"], default=None),
                 "fares": fares,
                 "missing": [{"dest": c, "dest_name": names.get(c, c)} for c in w.destinations if c not in priced],
             }
