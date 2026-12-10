@@ -184,16 +184,26 @@ def build_travel_plan(
     return plan
 
 
-def _window_keep(valid: list[FareResult], target: date) -> list[FareResult]:
-    """Travel-window query: keep the fare on the window's exact dates, plus the
-    cheapest neighbouring departure if it beats it (or if the exact date has
-    no fare). `valid` is sorted cheapest first."""
-    exact = next((f for f in valid if f.depart_date == target), None)
-    best = valid[0] if valid else None
-    kept = [exact] if exact else []
-    if best is not None and best is not exact and (exact is None or best.price < exact.price):
-        kept.append(best)
-    return kept
+def window_highlights(fares: list[ScanFare]) -> list[ScanFare]:
+    """What to list in a terminal summary of travel-window fares: per query,
+    the exact-dates fare plus the cheapest neighbouring departure if it beats
+    it. (The scan keeps every priced day of the flex range; the dashboard
+    shows them all as a grid.) Fares outside travel windows pass through."""
+    by_query: dict[int, list[ScanFare]] = {}  # by query identity
+    out = []
+    for sf in fares:
+        if sf.query.target_depart is None:
+            out.append(sf)
+        else:
+            by_query.setdefault(id(sf.query), []).append(sf)
+    for group in by_query.values():
+        exact = next((sf for sf in group if not sf.is_flex), None)
+        best = min(group, key=lambda sf: sf.fare.price)
+        if exact:
+            out.append(exact)
+        if best is not exact and (exact is None or best.fare.price < exact.fare.price):
+            out.append(best)
+    return out
 
 
 def run_scan(
@@ -270,10 +280,9 @@ def run_scan(
                 and (q.travel_window is None or f.trip_length == q.trip_length)
             ]
             valid.sort(key=lambda f: f.price)
-            if q.target_depart is not None:
-                kept = _window_keep(valid, q.target_depart)
-            else:
-                kept = valid[: cfg.scan.keep_per_query]
+            # Travel windows keep every priced day of the flex range (it is
+            # one query either way); the dashboard draws them as a grid.
+            kept = valid if q.target_depart is not None else valid[: cfg.scan.keep_per_query]
             outcome.fares.extend(ScanFare(query=q, fare=f) for f in kept)
             if on_progress:
                 on_progress(q, len(kept), "ok")
