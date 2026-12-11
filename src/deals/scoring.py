@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from .config import ThresholdsCfg
-from .providers.base import FareResult
+from .google import FareResult
 
 
 @dataclass(frozen=True)

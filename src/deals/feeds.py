@@ -18,8 +18,6 @@ from xml.etree import ElementTree as ET
 
 import httpx
 
-# Telegram hard limit is 4096 chars/message; leave headroom (same budget as notify.py).
-MAX_MESSAGE_CHARS = 3800
 SUMMARY_CHARS = 300
 # Some WordPress/Cloudflare hosts 403 default python/curl User-Agents.
 USER_AGENT = "Mozilla/5.0 (compatible; deals-feed-reader/1.0; personal flight-deals scanner)"
@@ -186,49 +184,36 @@ def _item_line(it: FeedItem) -> str:
     return line
 
 
-def build_feed_chunks(items: list[FeedItem]) -> list[tuple[str, list[FeedItem]]]:
-    """Telegram-HTML messages grouped by source under a bold header, chunked
-    under the message budget. Returns (text, items covered) pairs so callers
-    can mark exactly the items whose message actually went out."""
-    if not items:
+def poll(cfg, store, notify: bool, log=print) -> list[FeedItem]:
+    """Fetch every feed and return its new posts, sending them to Telegram when
+    `notify` is set. A source's first poll is seeded silently, so it doesn't
+    announce its backlog. Posts are marked seen only once their message has
+    sent, so failed sends retry next poll."""
+    from . import notify as tg
+
+    store.prune_feed_seen()
+    items = []
+    with httpx.Client() as client:
+        for src in cfg.feeds.sources:
+            try:
+                items.extend(parse_feed(fetch_feed(client, src.url), src.name))
+            except Exception as e:  # one bad source never stops the poll
+                log(f"[feeds] {src.name} failed: {e}")
+    fresh, seed = partition_new(store, filter_items(items, cfg.feeds.include, cfg.feeds.exclude))
+    if seed:
+        store.mark_feed_seen(seed)
+        log(f"[feeds] seeded {len(seed)} existing posts")
+    if not fresh:
         return []
-    ordered = sorted(items, key=lambda it: it.source)  # stable: keeps feed order per source
-
-    chunks: list[tuple[list[str], list[FeedItem]]] = []
-    lines: list[str] = []
-    chunk_items: list[FeedItem] = []
-    last_header: str | None = None
-
-    def flush() -> None:
-        nonlocal lines, chunk_items, last_header
-        if lines:
-            chunks.append((lines, chunk_items))
-        lines, chunk_items, last_header = [], [], None
-
-    for it in ordered:
-        header = f"<b>{html.escape(it.source)}</b>"
-        line = _item_line(it)
-        needed = len(header) + len(line) + 2
-        if lines and sum(len(ln) + 1 for ln in lines) + needed > MAX_MESSAGE_CHARS:
-            flush()
-        if header != last_header:
-            if lines:
-                lines.append("")  # blank line between source groups
-            lines.append(header)
-            last_header = header
-        lines.append(line)
-        chunk_items.append(it)
-    flush()
-
-    n = len(chunks)
-    total = len(items)
-    title = f"📰 {total} new deal post{'s' if total != 1 else ''}"
-    out: list[tuple[str, list[FeedItem]]] = []
-    for i, (body_lines, covered) in enumerate(chunks):
-        head = f"<b>{title}</b>" if n == 1 else f"<b>{title} ({i + 1}/{n})</b>"
-        out.append((head + "\n\n" + "\n".join(body_lines), covered))
-    return out
-
-
-def build_feed_messages(items: list[FeedItem]) -> list[str]:
-    return [text for text, _ in build_feed_chunks(items)]
+    if not notify or not tg.configured():
+        store.mark_feed_seen(fresh)
+        return fresh
+    n = len(fresh)
+    entries = [(f"<b>{html.escape(it.source)}</b>", _item_line(it), it)
+               for it in sorted(fresh, key=lambda it: it.source)]
+    sent, errors = tg.send_all(tg.messages(f"📰 {n} new deal post{'s' if n != 1 else ''}", entries))
+    store.mark_feed_seen(sent)
+    for err in errors:
+        log(f"[feeds] telegram failed: {err}")
+    log(f"[feeds] {len(sent)}/{n} new posts sent")
+    return fresh

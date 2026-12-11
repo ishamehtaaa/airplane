@@ -1,9 +1,5 @@
-"""Push notifications for new deals via Telegram.
-
-Credentials come from [notify] in config.toml, overridable by env vars
-(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID) — use env for the token if you
-don't want it sitting in the config file.
-"""
+"""Telegram messages. Credentials come from the TELEGRAM_BOT_TOKEN and
+TELEGRAM_CHAT_ID environment variables (.env locally, env_file on the server)."""
 
 from __future__ import annotations
 
@@ -12,14 +8,12 @@ import os
 import time
 from dataclasses import dataclass
 from datetime import date
-from typing import Callable
+from typing import TypeVar
 
 import httpx
 
-from .config import Config
-
-# Telegram hard limit is 4096 chars/message; leave headroom for the title line.
-MAX_MESSAGE_CHARS = 3800
+MAX_CHARS = 3800  # Telegram allows 4096 per message
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -28,182 +22,86 @@ class DealAlert:
     route: str  # "YVR→NRT"
     depart: date
     ret: date
-    days: int
     price: str  # "C$959"
-    pct_below: float | None  # % below historical median, when that's why it's a deal
+    pct_below: float | None  # % under the usual price, when that's why it's a deal
     link: str
 
 
-@dataclass(frozen=True)
-class NotifyResult:
-    channel: str
-    ok: bool
-    detail: str = ""
+def configured() -> bool:
+    return bool(os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID"))
 
 
-@dataclass(frozen=True)
-class Message:
-    """One outgoing notification message and the alerts it contains."""
-
-    text: str
-    alerts: list[DealAlert]
-
-
-def _dates(depart: date, ret: date) -> str:
-    if depart.month == ret.month:
-        return f"{depart:%b} {depart.day}–{ret.day}"
-    return f"{depart:%b} {depart.day} – {ret:%b} {ret.day}"
-
-
-def _deal_line(a: DealAlert) -> str:
-    line = (
-        f'<a href="{html.escape(a.link, quote=True)}">{_dates(a.depart, a.ret)}</a>'
-        f" · {a.days}d · <b>{html.escape(a.price)}</b>"
-    )
-    if a.pct_below is not None:
-        line += f" · {a.pct_below:.0f}%↓"
-    return line
+def send(text: str) -> str | None:
+    """Send one HTML message; returns an error description, or None when sent."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+    payload = {"chat_id": os.environ.get("TELEGRAM_CHAT_ID", ""), "text": text,
+               "parse_mode": "HTML", "disable_web_page_preview": True}
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    try:
+        r = httpx.post(url, json=payload, timeout=15)
+        if r.status_code == 429:  # wait as told (capped), then try once more
+            wait = r.json().get("parameters", {}).get("retry_after", 3)
+            time.sleep(min(float(wait), 60))
+            r = httpx.post(url, json=payload, timeout=15)
+        r.raise_for_status()
+        return None
+    except Exception as e:  # the token is in the URL; keep it out of logs
+        return str(e).replace(token, "***") if token else str(e)
 
 
-def _group_header(a: DealAlert) -> str:
-    return f"<b>{html.escape(a.dest_name)}</b> · {html.escape(a.route)}"
-
-
-def build_messages(alerts: list[DealAlert], per_message: int = 20) -> list[Message]:
-    """Every deal, grouped by destination, split into Telegram-sized chunks.
-
-    Returns Messages pairing each HTML-formatted body (titles added per
-    chunk) with the alerts it contains.
-    """
-    if not alerts:
-        return []
-    ordered = sorted(alerts, key=lambda a: (a.dest_name, a.route, a.price))
-
-    chunks: list[tuple[str, list[DealAlert]]] = []
+def messages(title: str, entries: list[tuple[str, str, T]]) -> list[tuple[str, list[T]]]:
+    """(group header, line, item) entries -> Telegram-sized messages, lines
+    grouped under their headers. Returns each message with the items it carries,
+    so callers mark only what was actually sent."""
+    chunks: list[tuple[list[str], list[T]]] = []
     lines: list[str] = []
-    chunk_alerts: list[DealAlert] = []
-    count = 0
-    last_header: str | None = None
-
-    def flush() -> None:
-        nonlocal lines, chunk_alerts, count, last_header
-        if lines:
-            chunks.append(("\n".join(lines), chunk_alerts))
-        lines, chunk_alerts, count, last_header = [], [], 0, None
-
-    for a in ordered:
-        header = _group_header(a)
-        line = _deal_line(a)
-        needed = len(header) + len(line) + 2
-        if count >= per_message or (lines and _len(lines) + needed > MAX_MESSAGE_CHARS):
-            flush()
-        if header != last_header:
-            if lines:
-                lines.append("")  # blank line between destination groups
-            lines.append(header)
-            last_header = header
+    items: list[T] = []
+    last = None
+    for header, line, item in entries:
+        if lines and sum(len(x) + 1 for x in lines) + len(header) + len(line) > MAX_CHARS:
+            chunks.append((lines, items))
+            lines, items, last = [], [], None
+        if header != last:
+            lines += ([""] if lines else []) + [header]
+            last = header
         lines.append(line)
-        chunk_alerts.append(a)
-        count += 1
-    flush()
-
+        items.append(item)
+    if lines:
+        chunks.append((lines, items))
     n = len(chunks)
-    total = len(alerts)
-    title = f"✈️ {total} new flight deal{'s' if total != 1 else ''}"
-    if n == 1:
-        body, contained = chunks[0]
-        return [Message(f"<b>{title}</b>\n\n{body}", contained)]
     return [
-        Message(f"<b>{title} ({i + 1}/{n})</b>\n\n{body}", contained)
-        for i, (body, contained) in enumerate(chunks)
+        (f"<b>{title}{f' ({i + 1}/{n})' if n > 1 else ''}</b>\n\n" + "\n".join(body), covered)
+        for i, (body, covered) in enumerate(chunks)
     ]
 
 
-def _len(lines: list[str]) -> int:
-    return sum(len(ln) + 1 for ln in lines)
+def deal_messages(alerts: list[DealAlert]) -> list[tuple[str, list[DealAlert]]]:
+    def dates(a: DealAlert) -> str:
+        if a.depart.month == a.ret.month:
+            return f"{a.depart:%b} {a.depart.day}–{a.ret.day}"
+        return f"{a.depart:%b} {a.depart.day} – {a.ret:%b} {a.ret.day}"
+
+    entries = []
+    for a in sorted(alerts, key=lambda a: (a.dest_name, a.route, a.depart)):
+        line = (f'<a href="{html.escape(a.link, quote=True)}">{dates(a)}</a>'
+                f" · {(a.ret - a.depart).days}d · <b>{html.escape(a.price)}</b>")
+        if a.pct_below is not None:
+            line += f" · {a.pct_below:.0f}%↓"
+        entries.append((f"<b>{html.escape(a.dest_name)}</b> · {html.escape(a.route)}", line, a))
+    n = len(alerts)
+    return messages(f"✈️ {n} new flight deal{'s' if n != 1 else ''}", entries)
 
 
-class TelegramNotifier:
-    channel = "telegram"
-
-    # Longest we'll honor Telegram's 429 retry_after before giving up.
-    MAX_RETRY_AFTER = 60.0
-
-    def __init__(
-        self,
-        token: str,
-        chat_id: str,
-        sleep: Callable[[float], None] = time.sleep,
-    ) -> None:
-        self.token = token
-        self.chat_id = chat_id
-        self._sleep = sleep
-
-    def _post(self, text: str) -> httpx.Response:
-        return httpx.post(
-            f"https://api.telegram.org/bot{self.token}/sendMessage",
-            json={
-                "chat_id": self.chat_id,
-                "text": text,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-            },
-            timeout=15,
-        )
-
-    def _redact(self, detail: str) -> str:
-        """The bot token is in the request URL, and httpx errors echo the URL;
-        keep it out of anything callers might print or log."""
-        return detail.replace(self.token, "***") if self.token else detail
-
-    def send(self, text: str) -> NotifyResult:
-        try:
-            r = self._post(text)
-            if r.status_code == 429:
-                # Telegram says how long to back off (parameters.retry_after,
-                # seconds); wait it out (capped) and retry once.
-                try:
-                    wait = float(r.json()["parameters"]["retry_after"])
-                except Exception:
-                    wait = 3.0
-                self._sleep(min(max(wait, 0.0), self.MAX_RETRY_AFTER))
-                r = self._post(text)
-            r.raise_for_status()
-            return NotifyResult(self.channel, True)
-        except Exception as e:
-            return NotifyResult(self.channel, False, self._redact(str(e)))
-
-
-def make_notifiers(cfg: Config) -> list:
-    n = cfg.notify
-    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", n.telegram_bot_token)
-    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", n.telegram_chat_id)
-
-    notifiers = []
-    if tg_token and tg_chat:
-        notifiers.append(TelegramNotifier(tg_token, tg_chat))
-    return notifiers
-
-
-def send_alerts(
-    cfg: Config,
-    alerts: list[DealAlert],
-    sleep: Callable[[float], None] = time.sleep,
-) -> list[tuple[NotifyResult, list[DealAlert]]]:
-    """Send alerts on every configured channel, paced to respect Telegram's
-    ~1 msg/sec rate limit.
-
-    Returns one (result, alerts covered by that message) pair per
-    (notifier, message) send, so callers can tell exactly which alerts went out.
-    """
-    if not alerts:
-        return []
-    notifiers = make_notifiers(cfg)
-    messages = build_messages(alerts, cfg.notify.max_lines)
-    results: list[tuple[NotifyResult, list[DealAlert]]] = []
-    for n in notifiers:
-        for m in messages:
-            if results:
-                sleep(1.1)
-            results.append((n.send(m.text), m.alerts))
-    return results
+def send_all(msgs: list[tuple[str, list[T]]]) -> tuple[list[T], list[str]]:
+    """Send messages ~1/s (Telegram's pace). Returns (items sent, errors)."""
+    sent: list[T] = []
+    errors: list[str] = []
+    for i, (text, covered) in enumerate(msgs):
+        if i:
+            time.sleep(1.1)
+        err = send(text)
+        if err:
+            errors.append(err)
+        else:
+            sent.extend(covered)
+    return sent, errors

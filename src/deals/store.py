@@ -3,14 +3,12 @@ can compare against history."""
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import statistics
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
-from .scan import ScanOutcome
 from .scoring import RouteBaseline
 
 # Scans from the trailing N calendar days are excluded from baselines so a live
@@ -44,7 +42,8 @@ CREATE TABLE IF NOT EXISTS results (
   stops INTEGER,
   airline TEXT,
   deep_link TEXT,
-  raw_json TEXT
+  raw_json TEXT,
+  typical_cents INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_results_route ON results(origin, dest, trip_length);
 CREATE INDEX IF NOT EXISTS idx_results_scan ON results(scan_id);
@@ -78,6 +77,10 @@ PRAGMA user_version = 3;
 """
 
 
+def cents(amount: Decimal) -> int:
+    return int((Decimal(str(amount)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
 class Store:
     def __init__(self, db_path: Path) -> None:
         db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -93,77 +96,42 @@ class Store:
         self._airports_checked = False
 
     def _migrate(self) -> None:
-        """Additive upgrades for DBs created before a column existed."""
-        try:
-            self.conn.execute(
-                "ALTER TABLE notified ADD COLUMN currency TEXT NOT NULL DEFAULT ''"
-            )
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(results)")}
+        if "typical_cents" not in cols:  # added Dec 2026 for explore fares
+            self.conn.execute("ALTER TABLE results ADD COLUMN typical_cents INTEGER")
             self.conn.commit()
-        except sqlite3.OperationalError:
-            pass  # duplicate column name: already present
-        try:
-            self.conn.execute("ALTER TABLE scans ADD COLUMN queries_empty INTEGER")
-            self.conn.commit()
-        except sqlite3.OperationalError:
-            pass
 
     def close(self) -> None:
         self.conn.close()
 
-    def record_scan(
-        self,
-        outcome: ScanOutcome,
-        provider: str,
-        config_hash: str,
-        started_at: datetime,
-        finished_at: datetime,
-        deep_link_for=None,
-    ) -> int:
+    def record_scan(self, outcome, started_at: datetime, finished_at: datetime, link_for) -> int:
+        """Store a scan.ScanOutcome; link_for(fare) gives each fare's booking link."""
         cur = self.conn.execute(
             "INSERT INTO scans (started_at, finished_at, mode, provider, config_hash,"
-            " queries_planned, queries_failed, queries_empty) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            " queries_planned, queries_failed, queries_empty) VALUES (?, ?, 'scan', 'fli', '', ?, ?, ?)",
             (
                 started_at.isoformat(timespec="seconds"),
                 finished_at.isoformat(timespec="seconds"),
-                outcome.mode,
-                provider,
-                config_hash,
                 outcome.queries_planned,
                 len(outcome.failures),
-                getattr(outcome, "queries_empty", 0),
+                outcome.queries_empty,
             ),
         )
         scan_id = cur.lastrowid
-        rows = []
-        for sf in outcome.fares:
-            f = sf.fare
-            rows.append(
-                (
-                    scan_id,
-                    f.origin,
-                    f.dest,
-                    sf.query.dest.name,
-                    sf.query.haul,
-                    f.depart_date.isoformat(),
-                    f.return_date.isoformat(),
-                    f.trip_length,
-                    int(
-                        (Decimal(str(f.price)) * 100).quantize(
-                            Decimal("1"), rounding=ROUND_HALF_UP
-                        )
-                    ),
-                    f.currency,
-                    f.stops,
-                    f.airline,
-                    deep_link_for(f) if deep_link_for else None,
-                    json.dumps(f.raw) if f.raw else None,
-                )
-            )
         self.conn.executemany(
             "INSERT INTO results (scan_id, origin, dest, dest_name, haul, depart_date,"
-            " return_date, trip_length, price_cents, currency, stops, airline, deep_link,"
-            " raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rows,
+            " return_date, trip_length, price_cents, currency, deep_link, typical_cents)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    scan_id, f.origin, f.dest, sf.query.dest_name, sf.query.haul,
+                    f.depart_date.isoformat(), f.return_date.isoformat(), f.trip_length,
+                    cents(f.price), f.currency, link_for(f),
+                    None if sf.query.typical is None else cents(sf.query.typical),
+                )
+                for sf in outcome.fares
+                for f in [sf.fare]
+            ],
         )
         self.conn.commit()
         return scan_id
@@ -180,8 +148,6 @@ class Store:
         """
         now = datetime.now()
         cutoff = (now - timedelta(days=days)).isoformat(timespec="seconds")
-        # Latest calendar day still included in the baseline (computed in
-        # Python, not SQL date('now'), so tests can control it via started_at).
         lag_day = (now - timedelta(days=BASELINE_LAG_DAYS)).date().isoformat()
         sql = """
             SELECT r.origin, r.dest, r.trip_length,
@@ -234,20 +200,6 @@ class Store:
             "SELECT * FROM results WHERE scan_id = ? ORDER BY price_cents", (scan["id"],)
         ).fetchall()
         return scan, results
-
-    def route_history(self, origin: str, dest: str, days: int = 90) -> list[sqlite3.Row]:
-        """Cheapest observed price per scan for one route, oldest first."""
-        cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
-        return self.conn.execute(
-            """
-            SELECT s.id AS scan_id, s.started_at, MIN(r.price_cents) AS min_cents,
-                   r.currency
-            FROM results r JOIN scans s ON s.id = r.scan_id
-            WHERE r.origin = ? AND r.dest = ? AND s.started_at >= ?
-            GROUP BY s.id ORDER BY s.started_at
-            """,
-            (origin, dest, cutoff),
-        ).fetchall()
 
     def is_new_deal(self, origin: str, dest: str, depart: str, ret: str,
                     price_cents: int, renotify_drop_pct: float,

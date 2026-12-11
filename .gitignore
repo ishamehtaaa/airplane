@@ -9,7 +9,7 @@ wheels/
 # Virtual environments
 .venv
 
-# Runtime data (price history db, response cache, generated dashboard)
+# Runtime data (price history db, settings, generated dashboard)
 var/
 
 # Telegram credentials (fed to the container via env_file)

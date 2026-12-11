@@ -1,93 +1,39 @@
-# Flight deals scanner — personal config.
-# Run `uv run deals config check` after editing to validate and preview the scan plan.
+# Scanner settings. Your places, trips and price limits are not here: edit them
+# on the website at /flights/settings (stored in var/settings.json on the server).
 
 [general]
 currency = "CAD"
 country = "CA"
-horizon_days = 330   # search out to today+horizon_days (330 = as far as Google Flights prices)
-lead_days = 7        # skip the next week (last-minute fares are rarely deals)
+origins = ["YVR"]    # the first decides hauls and is where explore searches from
+horizon_days = 330   # as far ahead as Google Flights prices
+lead_days = 7        # skip the next week
 data_dir = "var"
 
-[origins]
-airports = ["YVR", "YXX"]
-# Scanned by default; YXX is opt-in per scan (e.g. `deals scan --origin YVR --origin YXX`)
-# to keep the query budget down.
-default = ["YVR"]
-
-[schedule]
-# Days of week you can start a trip. Empty list = any day.
-# Example: departure_weekdays = ["thu", "fri", "sat"]
-departure_weekdays = []
-# Days of week you must be flying home on. Empty = any.
-return_weekdays = []
-# Date ranges you can't travel (trips overlapping these are excluded):
-blackout = [
-    # { from = "2026-09-08", to = "2026-09-20" },
-]
-
-# Trip length by haul class (how long you'd stay somewhere near vs. far).
-[schedule.trip_length]
+# Nights you'd stay, by haul. Explore only considers fares this long.
+[trip_length]
 short = { min = 2, max = 5 }     # West Coast, Vegas, Calgary…
 medium = { min = 4, max = 8 }    # Hawaii, Mexico, East Coast…
 long = { min = 10, max = 14 }    # Asia, Europe, South America…
 
-# Haul class is derived from great-circle distance to each destination, from the
-# first default origin (short ≤ short_max_km < medium ≤ medium_max_km < long).
-# A per-destination `haul = "…"` override in [destinations] still wins.
-# See it resolved: `uv run deals destinations`.
+# Haul by distance from your first origin.
 [hauls]
-short_max_km = 2800    # DEN, ANC, the West Coast…
-medium_max_km = 5500   # Hawaii, Mexico, the East Coast…
+short_max_km = 2800
+medium_max_km = 5500
 
 [scan]
-delay_seconds = { min = 2.0, max = 4.0 }   # politeness jitter between Google queries
-cache_ttl_hours = 6
-max_queries = 400
-keep_per_query = 2   # cheapest N valid dates kept per route+length
-workers = 2          # concurrent query threads (1-8); keep low on datacenter IPs — Google throttles them hard
-max_minutes = 30     # wall-clock budget per scan; leftover queries fail and retry next scan (0 = no limit)
-min_gap_minutes = 30 # saving settings on the website triggers a scan, at most this often
+delay_seconds = [2.0, 4.0]  # jitter between Google requests
+max_minutes = 30            # time budget per scan; leftovers wait for the next one
+min_gap_minutes = 30        # a settings save on the website starts a scan, at most this often
 
 [notify]
-# Used by `deals scan --notify` (see deploy/ for running this on a server).
-# Telegram: create a bot via @BotFather, get chat_id from /getUpdates.
-# Prefer env vars TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID for the secrets.
-telegram_bot_token = ""
-telegram_chat_id = ""
-renotify_drop_pct = 5   # re-alert a known deal only if it drops another 5%
-max_lines = 20          # deals per Telegram message (extras roll into follow-up messages)
+renotify_drop_pct = 5  # re-alert a deal only if it drops another 5%
 
-[radar]
-# `deals radar` sweeps cached Aviasales prices (Travelpayouts Data API) to find
-# routes worth confirming, so scarce Google Flights queries are only spent on
-# candidates (`deals radar --confirm`). Sign-up at travelpayouts.com is free;
-# put the token in the TRAVELPAYOUTS_TOKEN env var (preferred) or here:
-# token = ""
-# months_ahead = 6   # calendar months of cached prices to sweep (1-12)
-
-# Your places, trips and limits ([destinations], [[travel_windows]],
-# [thresholds], [dashboard]) are not in this file: edit them on the website at
-# /flights/settings. They're stored in var/settings.json on the server.
-
-[wide]
-# `deals scan --wide` sweeps the built-in ~120-destination list instead.
-regions = []               # e.g. ["north-america", "asia", "europe"]; empty = all
-trip_lengths_per_dest = 1  # sample 1 representative length per destination
-origins = ["YVR"]          # wide mode uses fewer origins to control budget
-
+# Deal-blog feeds (mistake fares, flash sales), polled on every watch loop.
 [feeds]
-# Deal-blog RSS/Atom feeds — mistake fares and flash sales that price scanning
-# structurally misses. Polled by `deals feeds` and on every `deals watch` loop;
-# new posts go to Telegram. A source's very first poll is seeded silently
-# (no backlog spam).
 sources = [
-    # YVR Deals (Chris Myden) — Atom; also mirrored at https://ydeals.com/output/rss/yvr.xml
     { name = "YVR Deals", url = "https://www.yvrdeals.com/atom/1" },
-    # Secret Flying sits behind a Cloudflare browser challenge that 403s
-    # non-browser clients (verified Aug 2026); enable if that ever changes:
+    # Secret Flying blocks feed readers behind a Cloudflare challenge (Aug 2026):
     # { name = "Secret Flying", url = "https://www.secretflying.com/posts/feed/" },
 ]
-# Case-insensitive substring filters on title+summary. Empty include = keep all;
-# exclude always wins over include.
-# include = ["vancouver", "yvr"]
-# exclude = ["business class"]
+# include = ["vancouver", "yvr"]   # case-insensitive; empty = keep all
+# exclude = ["business class"]     # always wins

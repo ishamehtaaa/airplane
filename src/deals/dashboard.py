@@ -3,7 +3,7 @@
 All the judgement lives here (status per trip, deal reasons, flex
 alternatives, price movement); the website's flights page only draws it.
 Everything is structured data, no sentences: the page decides the wording.
-Limits come from [dashboard] in config.toml and are echoed under `settings`."""
+Limits come from the dashboard settings and are echoed under `settings`."""
 
 from __future__ import annotations
 
@@ -14,14 +14,34 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from ..config import HAUL_CLASSES, Config, TravelWindow
-from ..links import google_flights_link
-from ..providers.base import FareResult
-from ..scoring import rank_key, score
-from ..store import Store
-from .table import fmt_price
+from .config import HAUL_CLASSES, Config, TravelWindow
+from .google import FareResult, flights_link
+from .scoring import RouteBaseline, rank_key, score
+from .store import Store
 
 SCHEMA = 3
+CURRENCY_PREFIX = {"CAD": "C$", "USD": "US$", "EUR": "€", "GBP": "£"}
+
+
+def fmt_price(amount: Decimal, currency: str) -> str:
+    return f"{CURRENCY_PREFIX.get(currency, currency + ' ')}{amount:,.0f}"
+
+
+def thresholds_for(cfg: Config, dest: str):
+    """Your price limits only apply to your own places; anything else is a
+    deal only by being well under its usual price."""
+    if any(p.code == dest for p in cfg.destinations.curated):
+        return cfg.thresholds
+    return cfg.thresholds.model_copy(update={"max_price": {}})
+
+
+def baseline_for(cfg: Config, baselines: dict, fare: FareResult, typical: Decimal | None) -> RouteBaseline | None:
+    """The route's Google price history; for explore fares without enough of
+    it yet, the usual cached price explore compared against."""
+    b = baselines.get((fare.origin, fare.dest, fare.trip_length))
+    if (b is None or b.points < cfg.thresholds.min_history_points) and typical is not None:
+        return RouteBaseline(median=typical, min=typical, points=cfg.thresholds.min_history_points)
+    return b
 
 
 def _fare_from_row(r: sqlite3.Row) -> FareResult:
@@ -32,8 +52,6 @@ def _fare_from_row(r: sqlite3.Row) -> FareResult:
         return_date=date.fromisoformat(r["return_date"]),
         price=Decimal(r["price_cents"]) / 100,
         currency=r["currency"],
-        stops=r["stops"],
-        airline=r["airline"],
     )
 
 
@@ -112,7 +130,8 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
     scored = []
     for r in results:
         fare = _fare_from_row(r)
-        s = score(fare, r["haul"], cfg.thresholds, baselines.get((fare.origin, fare.dest, r["trip_length"])))
+        typical = None if r["typical_cents"] is None else Decimal(r["typical_cents"]) / 100
+        s = score(fare, r["haul"], thresholds_for(cfg, fare.dest), baseline_for(cfg, baselines, fare, typical))
         scored.append((r, fare, s))
     scored.sort(key=lambda t: rank_key(t[1], t[2], pct))
 
@@ -126,7 +145,7 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
         deal_by = None
         if is_deal:
             deal_by = "median" if s.history_pct is not None and s.history_pct >= pct else "cap"
-        cap = caps.get(r["haul"])
+        cap = thresholds_for(cfg, fare.dest).max_price.get(r["haul"])
         rows.append(
             {
                 "dest": fare.dest,
@@ -138,8 +157,8 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
                 "shift": matched[1] if matched else None,
                 "nights": fare.trip_length,
                 "haul": r["haul"],
-                "stops": fare.stops,
-                "airline": fare.airline,
+                "stops": r["stops"],
+                "airline": r["airline"],
                 "price": fmt_price(fare.price, cur),
                 "price_num": float(fare.price),
                 "cap": cap,
@@ -150,8 +169,7 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
                 **_movement(cfg, hist, cents, cur),
                 "trend": [[ts[:10], c / 100] for ts, c in trend],
                 "link": r["deep_link"]
-                or google_flights_link(fare.origin, fare.dest, fare.depart_date, fare.return_date,
-                                       cur, cfg.general.country),
+                or flights_link(fare.origin, fare.dest, fare.depart_date, fare.return_date, cur, cfg.general.country),
             }
         )
 
@@ -169,7 +187,7 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
         "queries": scan["queries_planned"],
         "health": health,
         "status": "bad" if any(h["level"] == "bad" for h in health) else ("warn" if health else "ok"),
-        "origins": sorted({r["origin"] for r in rows}) or cfg.origins.default,
+        "origins": sorted({r["origin"] for r in rows}) or cfg.general.origins,
         "currency": cur,
         "priced_until": (today + timedelta(days=cfg.general.horizon_days)).isoformat(),
         "counts": {
