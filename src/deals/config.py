@@ -13,7 +13,6 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 HAUL_CLASSES = ("short", "medium", "long")
-STATUS_LEVELS = ("book", "watch", "soon", "closed", "none")
 # Sections that live in settings.json rather than config.toml:
 EDITABLE = ("destinations", "travel_windows", "thresholds", "dashboard")
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config.toml"
@@ -140,20 +139,8 @@ class DashboardCfg(Model):
     stale_after_hours: float = Field(default=12, gt=0)
     min_change: float = Field(default=1, ge=0)
     lowest_after_scans: int = Field(default=3, ge=2)
-    other_shown: int = Field(default=10, ge=0)
-    other_max: int = Field(default=100, ge=0)
-    calendar_months: int = Field(default=0, ge=0, le=24)
-    open_levels: list[str] = ["book", "soon"]
 
     _h = field_validator("sweet_spot")(_hauls_only)
-
-    @field_validator("open_levels")
-    @classmethod
-    def _levels(cls, v: list[str]) -> list[str]:
-        unknown = set(v) - set(STATUS_LEVELS)
-        if unknown:
-            raise ValueError(f"open_levels must be from {STATUS_LEVELS}, got {sorted(unknown)}")
-        return v
 
 
 class TravelWindow(Model):

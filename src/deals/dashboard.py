@@ -20,6 +20,7 @@ from .scoring import RouteBaseline, rank_key, score
 from .store import Store
 
 SCHEMA = 3
+OTHER_MAX = 100  # most fares outside any trip to list
 CURRENCY_PREFIX = {"CAD": "C$", "USD": "US$", "EUR": "€", "GBP": "£"}
 
 
@@ -175,7 +176,7 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
 
     today = now.date()
     windows = _build_windows(cfg, rows, today)
-    other = [r for r in rows if r["window"] is None][: cfg.dashboard.other_max]
+    other = [r for r in rows if r["window"] is None][:OTHER_MAX]
     health = _health(cfg, latest_scan, good[0] if good else None, now)
     levels = [w["level"] for w in windows]
     meta = {
@@ -199,9 +200,6 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
     }
     d = cfg.dashboard
     settings = {
-        "other_shown": d.other_shown,
-        "calendar_months": d.calendar_months,
-        "open_levels": d.open_levels,
         "stale_after_hours": d.stale_after_hours,
         "below_median_pct": pct,
         "max_price": caps,
