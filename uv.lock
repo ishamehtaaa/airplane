@@ -17,7 +17,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "airportsdata", specifier = ">=20260315" },
-    { name = "flights", specifier = ">=0.9.0" },
+    { name = "flights", specifier = ">=0.11.1" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "rich", specifier = ">=13" },
     { name = "typer", specifier = ">=0.12" },
@@ -209,7 +209,7 @@ wheels = [
 
 [[package]]
 name = "flights"
-version = "0.9.0"
+version = "0.11.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "babel" },
@@ -219,12 +219,13 @@ dependencies = [
     { name = "pydantic" },
     { name = "python-dotenv" },
     { name = "ratelimit" },
+    { name = "rich" },
     { name = "tenacity" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9a/dd/47a9eb94ca786a774b2e8121a9a4d160caa3afe76bd11609aa0a08dc7cc0/flights-0.9.0.tar.gz", hash = "sha256:fdef6cd892482fbc17171450d6eb51341f48ad10528c4f71fe97677afb0f0533", size = 11278056, upload-time = "2026-05-21T05:56:10.735Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/05/24/8bfd137f640f66a25bbbc4e8d7a0ba6c709ac33387e23a2893a02eb0dc25/flights-0.11.1.tar.gz", hash = "sha256:2fcc1690cb2cf5525f95f76938e15f766213a86a63c078a590cc1f772ba0501a", size = 11788504, upload-time = "2026-11-25T23:01:07.233Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c4/9e/6e22650251d423e91cb204b62c596d36c36b063f58801e83b0679d2e26a9/flights-0.9.0-py3-none-any.whl", hash = "sha256:77a7cf2a2d8324706edd2bf1fc320fc9165d51ab059275b13f858475defd9beb", size = 188177, upload-time = "2026-05-21T05:56:08.673Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/50/29ee76855f6cce464cbb0fb444cc888c60c9a78d472b7722823d67ffc5c2/flights-0.11.1-py3-none-any.whl", hash = "sha256:22761c1bc28c483f4e9f890be502037914bb46e152485451c89acd133284bf0b", size = 261184, upload-time = "2026-11-25T23:01:05.027Z" },
 ]
 
 [[package]]
