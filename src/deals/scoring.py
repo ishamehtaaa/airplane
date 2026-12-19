@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
-from .config import ThresholdsCfg
+from .config import Config, ThresholdsCfg
 from .google import FareResult
 
 
@@ -20,8 +20,7 @@ class RouteBaseline:
 
 @dataclass(frozen=True)
 class DealScore:
-    abs_ok: bool  # under the absolute price cap for the haul
-    abs_deal: bool  # abs_ok, qualified by history (see thresholds.abs_requires_history_ok)
+    abs_deal: bool  # under the price cap for the haul, qualified by history (see thresholds.abs_requires_history_ok)
     history_pct: float | None  # % below historical median; None without enough history
     price_per_day: Decimal
 
@@ -58,14 +57,35 @@ def score(
 
     length = max(fare.trip_length, 1)
     return DealScore(
-        abs_ok=abs_ok,
         abs_deal=abs_deal,
         history_pct=history_pct,
         price_per_day=fare.price / length,
     )
 
 
-def rank_key(fare: FareResult, s: DealScore, below_median_pct: float) -> tuple:
+def thresholds_for(cfg: Config, dest: str) -> ThresholdsCfg:
+    """Your price limits only apply to your own places; anything else is a
+    deal only by being well under its usual price."""
+    if any(p.code == dest for p in cfg.destinations.curated):
+        return cfg.thresholds
+    return cfg.thresholds.model_copy(update={"max_price": {}})
+
+
+def baseline_for(cfg: Config, baselines: dict, fare: FareResult, typical: Decimal | None) -> RouteBaseline | None:
+    """The route's Google price history; for explore fares without enough of
+    it yet, the usual cached price explore compared against."""
+    b = baselines.get((fare.origin, fare.dest, fare.trip_length))
+    if (b is None or b.points < cfg.thresholds.min_history_points) and typical is not None:
+        return RouteBaseline(median=typical, min=typical, points=cfg.thresholds.min_history_points)
+    return b
+
+
+def score_fare(cfg: Config, baselines: dict, fare: FareResult, haul: str, typical: Decimal | None = None) -> DealScore:
+    """A Google fare against your limits and the route's history."""
+    return score(fare, haul, thresholds_for(cfg, fare.dest), baseline_for(cfg, baselines, fare, typical))
+
+
+def rank_key(s: DealScore, below_median_pct: float) -> tuple:
     """Sort ascending: deals first, most-below-median first, cheapest per day first."""
     return (
         0 if s.is_deal(below_median_pct) else 1,

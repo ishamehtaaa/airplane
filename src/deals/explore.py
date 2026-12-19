@@ -20,10 +20,9 @@ from decimal import Decimal, InvalidOperation
 import httpx
 
 from .config import Config
-from .dashboard import thresholds_for
 from .google import FareResult
 from .places import METRO_AIRPORT, haul
-from .scoring import RouteBaseline, score
+from .scoring import RouteBaseline, score, thresholds_for
 from .store import Store
 
 API_URL = "https://api.travelpayouts.com/aviasales/v3/prices_for_dates"

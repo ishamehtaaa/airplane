@@ -15,10 +15,10 @@ from rich.table import Table
 
 from . import explore, stays
 from .config import DEFAULT_CONFIG_PATH, Config, load_config, load_env_file
-from .dashboard import baseline_for, fmt_price, thresholds_for, write_dashboard
+from .dashboard import fmt_price, write_dashboard
 from .google import Google, flights_link
 from .scan import ScanFare, ScanOutcome, explore_queries, run_scan, trip_queries
-from .scoring import rank_key, score
+from .scoring import rank_key, score_fare
 from .store import Store
 
 app = typer.Typer(help="Personal flight-deals scanner tuned to your schedule.", no_args_is_help=True)
@@ -110,11 +110,6 @@ def _refresh_stays(cfg: Config, store: Store, log: Log) -> None:
         log(f"stays: crashed: {e!r}")
 
 
-def _is_deal(cfg: Config, baselines: dict, sf: ScanFare):
-    s = score(sf.fare, sf.query.haul, thresholds_for(cfg, sf.fare.dest), baseline_for(cfg, baselines, sf.fare, sf.query.typical))
-    return s, s.is_deal(cfg.thresholds.below_median_pct)
-
-
 def _print_fares(cfg: Config, cfg_path: Path, outcome: ScanOutcome, show_all: bool) -> None:
     """Deals (or with --all, every fare): for trips, the exact dates plus the
     cheapest neighbouring departure when it beats them."""
@@ -133,9 +128,10 @@ def _print_fares(cfg: Config, cfg_path: Path, outcome: ScanOutcome, show_all: bo
 
     rows = []
     for sf in shown:
-        s, deal = _is_deal(cfg, baselines, sf)
+        s = score_fare(cfg, baselines, sf.fare, sf.query.haul, sf.query.typical)
+        deal = s.is_deal(cfg.thresholds.below_median_pct)
         if deal or show_all:
-            rows.append((rank_key(sf.fare, s, cfg.thresholds.below_median_pct), sf, s, deal))
+            rows.append((rank_key(s, cfg.thresholds.below_median_pct), sf, s, deal))
     rows.sort(key=lambda r: r[0])
 
     table = Table(title=f"{sum(r[3] for r in rows)} deals" + (" (all fares)" if show_all else ""))

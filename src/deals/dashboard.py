@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .config import Config, TravelWindow, write_atomic
 from .google import FareResult, flights_link
-from .scoring import RouteBaseline, rank_key, score
+from .scoring import rank_key, score_fare, thresholds_for
 from .store import Store
 
 SCHEMA = 3
@@ -26,23 +26,6 @@ CURRENCY_PREFIX = {"CAD": "C$", "USD": "US$", "EUR": "€", "GBP": "£"}
 
 def fmt_price(amount: Decimal, currency: str) -> str:
     return f"{CURRENCY_PREFIX.get(currency, currency + ' ')}{amount:,.0f}"
-
-
-def thresholds_for(cfg: Config, dest: str):
-    """Your price limits only apply to your own places; anything else is a
-    deal only by being well under its usual price."""
-    if any(p.code == dest for p in cfg.destinations.curated):
-        return cfg.thresholds
-    return cfg.thresholds.model_copy(update={"max_price": {}})
-
-
-def baseline_for(cfg: Config, baselines: dict, fare: FareResult, typical: Decimal | None) -> RouteBaseline | None:
-    """The route's Google price history; for explore fares without enough of
-    it yet, the usual cached price explore compared against."""
-    b = baselines.get((fare.origin, fare.dest, fare.trip_length))
-    if (b is None or b.points < cfg.thresholds.min_history_points) and typical is not None:
-        return RouteBaseline(median=typical, min=typical, points=cfg.thresholds.min_history_points)
-    return b
 
 
 def _fare_from_row(r: sqlite3.Row) -> FareResult:
@@ -132,9 +115,9 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
     for r in results:
         fare = _fare_from_row(r)
         typical = None if r["typical_cents"] is None else Decimal(r["typical_cents"]) / 100
-        s = score(fare, r["haul"], thresholds_for(cfg, fare.dest), baseline_for(cfg, baselines, fare, typical))
+        s = score_fare(cfg, baselines, fare, r["haul"], typical)
         scored.append((r, fare, s))
-    scored.sort(key=lambda t: rank_key(t[1], t[2], pct))
+    scored.sort(key=lambda t: rank_key(t[2], pct))
 
     rows = []
     for r, fare, s in scored:
