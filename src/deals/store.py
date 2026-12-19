@@ -9,6 +9,7 @@ import statistics
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
+from typing import Self
 
 from .scoring import RouteBaseline
 
@@ -100,6 +101,17 @@ class Store:
 
     def close(self) -> None:
         self.conn.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    @classmethod
+    def open(cls, cfg, cfg_path: Path) -> Self:
+        """The database in the config's data directory."""
+        return cls(cfg.data_dir(cfg_path) / "deals.db")
 
     def record_scan(self, outcome, started_at: datetime, finished_at: datetime, link_for) -> int:
         """Store a scan.ScanOutcome; link_for(fare) gives each fare's booking link."""

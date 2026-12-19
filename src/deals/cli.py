@@ -14,7 +14,7 @@ from rich.console import Console
 from rich.table import Table
 
 from . import explore, stays
-from .config import Config, load_config, load_env_file
+from .config import DEFAULT_CONFIG_PATH, Config, load_config, load_env_file
 from .dashboard import baseline_for, fmt_price, thresholds_for, write_dashboard
 from .google import Google, flights_link
 from .scan import ScanFare, ScanOutcome, explore_queries, run_scan, trip_queries
@@ -28,16 +28,12 @@ Log = Callable[[str], None]
 
 
 def _load(config_path: Optional[Path]) -> tuple[Config, Path]:
-    load_env_file((config_path or Path(__file__).resolve().parents[2] / "config.toml").parent / ".env")
+    load_env_file((config_path or DEFAULT_CONFIG_PATH).parent / ".env")
     try:
         return load_config(config_path)
     except Exception as e:
         console.print(f"[red]config error:[/] {e}")
         raise typer.Exit(1)
-
-
-def _store(cfg: Config, cfg_path: Path) -> Store:
-    return Store(cfg.data_dir(cfg_path) / "deals.db")
 
 
 def scan_once(
@@ -47,8 +43,7 @@ def scan_once(
     """Price your trips, plus whatever explore finds; record it and rebuild the
     dashboard data."""
     today = date.today()
-    store = _store(cfg, cfg_path)
-    try:
+    with Store.open(cfg, cfg_path) as store:
         plan = trip_queries(cfg, store, origins, today)
         log(f"trips: {len(plan)} queries from {'/'.join(origins)}")
         if use_explore:
@@ -73,7 +68,7 @@ def scan_once(
             return None
         if not plan:  # no flights to price, but stays may still be due
             _refresh_stays(cfg, store, log)
-            write_dashboard(cfg, store, cfg.data_dir(cfg_path) / "dashboard.json")
+            write_dashboard(cfg, store, cfg.data_dir(cfg_path))
             return None
 
         progress = None
@@ -90,7 +85,7 @@ def scan_once(
                           lambda f: flights_link(f.origin, f.dest, f.depart_date, f.return_date,
                                                  f.currency, cfg.general.country))
         _refresh_stays(cfg, store, log)
-        write_dashboard(cfg, store, cfg.data_dir(cfg_path) / "dashboard.json")
+        write_dashboard(cfg, store, cfg.data_dir(cfg_path))
 
         log(f"done in {(finished - started).total_seconds() / 60:.1f}m: {len(outcome.fares)} fares, "
             f"{len(outcome.failures)} failed, {outcome.queries_empty} empty")
@@ -100,8 +95,6 @@ def scan_once(
             log("WARNING: every query came back empty. Google is probably blocking this machine; "
                 "the dashboard keeps the last good scan.")
         return outcome
-    finally:
-        store.close()
 
 
 def _refresh_stays(cfg: Config, store: Store, log: Log) -> None:
@@ -127,11 +120,8 @@ def _is_deal(cfg: Config, baselines: dict, sf: ScanFare):
 def _print_fares(cfg: Config, cfg_path: Path, outcome: ScanOutcome, show_all: bool) -> None:
     """Deals (or with --all, every fare): for trips, the exact dates plus the
     cheapest neighbouring departure when it beats them."""
-    store = _store(cfg, cfg_path)
-    try:
+    with Store.open(cfg, cfg_path) as store:
         baselines = store.baselines(currency=cfg.general.currency)
-    finally:
-        store.close()
     shown: list[ScanFare] = []
     by_query: dict[int, list[ScanFare]] = {}
     for sf in outcome.fares:
@@ -201,11 +191,8 @@ def watch(
     cfg, cfg_path = _load(config_path)
     log = lambda m: print(f"[watch] {m}", flush=True)  # noqa: E731
     if serve:
-        store = _store(cfg, cfg_path)
-        try:  # fresh data before the first scan finishes (e.g. after a deploy)
-            write_dashboard(cfg, store, cfg.data_dir(cfg_path) / "dashboard.json")
-        finally:
-            store.close()
+        with Store.open(cfg, cfg_path) as store:  # fresh data before the first scan finishes (e.g. after a deploy)
+            write_dashboard(cfg, store, cfg.data_dir(cfg_path))
         start_server(config_path, serve)
 
     last_start: datetime | None = None
@@ -243,11 +230,8 @@ def watch(
 def dashboard(config_path: Optional[Path] = CONFIG_OPT) -> None:
     """Rebuild var/dashboard.json (what the website shows) from the stored scans."""
     cfg, cfg_path = _load(config_path)
-    store = _store(cfg, cfg_path)
-    try:
-        out = write_dashboard(cfg, store, cfg.data_dir(cfg_path) / "dashboard.json")
-    finally:
-        store.close()
+    with Store.open(cfg, cfg_path) as store:
+        out = write_dashboard(cfg, store, cfg.data_dir(cfg_path))
     if out is None:
         console.print("[yellow]no scans recorded yet; run `deals scan` first[/]")
         raise typer.Exit(1)

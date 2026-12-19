@@ -8,18 +8,18 @@ Limits come from the dashboard settings and are echoed under `settings`."""
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from .config import Config, TravelWindow
+from .config import Config, TravelWindow, write_atomic
 from .google import FareResult, flights_link
 from .scoring import RouteBaseline, rank_key, score
 from .store import Store
 
 SCHEMA = 3
+DASHBOARD_FILE = "dashboard.json"  # in the data dir; served as /data.json
 OTHER_MAX = 100  # most fares outside any trip to list
 CURRENCY_PREFIX = {"CAD": "C$", "USD": "US$", "EUR": "€", "GBP": "£"}
 
@@ -321,25 +321,10 @@ def _stays(cfg: Config, store: Store, w: TravelWindow, names: dict[str, str]) ->
     return out
 
 
-def write_dashboard(cfg: Config, store: Store, out_path: Path) -> Path | None:
+def write_dashboard(cfg: Config, store: Store, data_dir: Path) -> Path | None:
     built = build_rows(cfg, store)
     if built is None:
         return None
-    _write_atomic(out_path, json.dumps(built, default=_json_default, ensure_ascii=False))
-    return out_path
-
-
-def _json_default(o: object) -> object:
-    if isinstance(o, (date, datetime)):
-        return o.isoformat()
-    if isinstance(o, Decimal):
-        return float(o)
-    raise TypeError(type(o).__name__)
-
-
-def _write_atomic(path: Path, text: str) -> None:
-    """Write-then-rename so the serve thread never reads a half-written file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    out = data_dir / DASHBOARD_FILE
+    write_atomic(out, json.dumps(built, ensure_ascii=False))
+    return out

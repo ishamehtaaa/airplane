@@ -250,8 +250,13 @@ def save_settings(new: dict, path: Path | None = None) -> Config:
     with _write_lock:
         merged = _saved(settings_path) | {k: v for k, v in new.items() if k in EDITABLE}
         cfg = Config.model_validate(raw | merged)
-        settings_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = settings_path.with_name(settings_path.name + ".tmp")
-        tmp.write_text(json.dumps(editable_settings(cfg), indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, settings_path)
+        write_atomic(settings_path, json.dumps(editable_settings(cfg), indent=2, ensure_ascii=False))
     return cfg
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Write-then-rename, so a reader never sees a half-written file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)

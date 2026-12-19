@@ -21,19 +21,14 @@ from pydantic import ValidationError
 
 from . import places
 from .config import Config, editable_settings, load_config, save_settings
-from .dashboard import write_dashboard
+from .dashboard import DASHBOARD_FILE, write_dashboard
 from .store import Store
 
 settings_saved = threading.Event()  # wakes the watch loop
 
 
-def _store(cfg: Config, cfg_path: Path) -> Store:
-    return Store(cfg.data_dir(cfg_path) / "deals.db")
-
-
 def _settings_payload(cfg: Config, cfg_path: Path) -> dict:
-    store = _store(cfg, cfg_path)
-    try:
+    with Store.open(cfg, cfg_path) as store:
         curated = cfg.destinations.curated
         hauls = {p.code: places.haul(cfg, store, p.code, p.haul) for p in curated}
         airports = {}
@@ -42,8 +37,6 @@ def _settings_payload(cfg: Config, cfg_path: Path) -> dict:
             airports[p.code] = None if row is None else f"{row['name']}, {row['country']}"
         month = datetime.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         stays_used = store.stay_searches_since(month)
-    finally:
-        store.close()
     return {"settings": editable_settings(cfg), "hauls": hauls, "airports": airports,
             "origin": cfg.general.origins[0], "currency": cfg.general.currency,
             "stays_used": stays_used, "stays_key": bool(os.environ.get("SERPAPI_KEY", "").strip())}
@@ -65,7 +58,7 @@ def serve(config_path: Path | None, port: int) -> None:
             url = urlsplit(self.path)
             cfg, cfg_path = load_config(config_path)
             if url.path == "/data.json":
-                page = cfg.data_dir(cfg_path) / "dashboard.json"
+                page = cfg.data_dir(cfg_path) / DASHBOARD_FILE
                 if page.exists():
                     self._send(200, page.read_bytes())
                 else:
@@ -76,11 +69,8 @@ def serve(config_path: Path | None, port: int) -> None:
                 q = parse_qs(url.query).get("q", [""])[0].strip()
                 if len(q) < 2:
                     return self._json(200, [])
-                store = _store(cfg, cfg_path)
-                try:
+                with Store.open(cfg, cfg_path) as store:
                     self._json(200, [dict(r) for r in store.search_airports(q)])
-                finally:
-                    store.close()
             else:
                 self.send_error(404)
 
@@ -101,12 +91,9 @@ def serve(config_path: Path | None, port: int) -> None:
                 if not isinstance(new, dict):
                     raise ValueError("expected an object")
                 cur, cur_path = load_config(config_path)
-                store = _store(cur, cur_path)
-                try:
+                with Store.open(cur, cur_path) as store:
                     codes = [d.get("code") for d in new.get("destinations", {}).get("curated", [])]
                     unknown = [c for c in codes if isinstance(c, str) and len(c) == 3 and store.airport(c) is None]
-                finally:
-                    store.close()
                 if unknown:
                     raise ValueError(f"unknown airport code: {', '.join(unknown)}")
                 cfg = save_settings(new, config_path)
@@ -116,11 +103,8 @@ def serve(config_path: Path | None, port: int) -> None:
                 return self._json(400, {"error": "; ".join(e["msg"] for e in errors), "errors": errors})
             except ValueError as e:
                 return self._json(400, {"error": str(e)})
-            store = _store(cfg, cur_path)
-            try:
-                write_dashboard(cfg, store, cfg.data_dir(cur_path) / "dashboard.json")
-            finally:
-                store.close()
+            with Store.open(cfg, cur_path) as store:
+                write_dashboard(cfg, store, cfg.data_dir(cur_path))
             settings_saved.set()
             print("[watch] settings saved from the website; scanning soon", flush=True)
             self._json(200, _settings_payload(cfg, cur_path))
