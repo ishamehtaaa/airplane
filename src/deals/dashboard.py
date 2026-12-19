@@ -3,7 +3,7 @@
 All the judgement lives here (status per trip, deal reasons, flex
 alternatives, price movement); the website's flights page only draws it.
 Everything is structured data, no sentences: the page decides the wording.
-Limits come from the dashboard settings and are echoed under `settings`."""
+It sends only what the page reads (the website's src/server/flights.ts)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .config import Config, TravelWindow, write_atomic
 from .google import FareResult, flights_link
-from .scoring import rank_key, score_fare, thresholds_for
+from .scoring import rank_key, score_fare
 from .store import Store
 
 SCHEMA = 3
@@ -48,8 +48,7 @@ def _match_window(cfg: Config, fare: FareResult) -> tuple[TravelWindow, int] | N
     """The travel window a stored fare belongs to, and its departure shift in
     days from the window's own dates (0 = exact)."""
     for w in cfg.travel_windows:
-        nights = (w.return_on - w.depart).days
-        if fare.dest not in w.destinations or fare.trip_length != nights:
+        if fare.dest not in w.destinations or fare.trip_length != w.nights:
             continue
         shift = (fare.depart_date - w.depart).days
         if abs(shift) <= w.flex_days:
@@ -77,23 +76,16 @@ def _health(cfg: Config, latest: sqlite3.Row, shown: sqlite3.Row | None, now: da
     return issues
 
 
-def _movement(cfg: Config, hist: list[tuple[str, int]], cents: int, currency: str) -> dict:
-    """How this exact trip's price has moved since the previous scan that
-    priced it, and whether it is the lowest seen."""
-    out: dict = {"tracked": len(hist), "change": None, "lowest": False}
+def _change(cfg: Config, hist: list[tuple[str, int]], cents: int, currency: str) -> dict | None:
+    """How this exact trip's price has moved since the previous scan that priced it."""
     if len(hist) < 2:
-        return out
+        return None
     prev_ts, prev = hist[-2]
     diff = cents - prev
-    if abs(diff) >= cfg.dashboard.min_change * 100:
-        out["change"] = {
-            "dir": "down" if diff < 0 else "up",
-            "amount": fmt_price(Decimal(abs(diff)) / 100, currency),
-            "amount_num": abs(diff) / 100,
-            "since": prev_ts[:10],
-        }
-    out["lowest"] = len(hist) >= cfg.dashboard.lowest_after_scans and cents <= min(c for _, c in hist)
-    return out
+    if abs(diff) < cfg.dashboard.min_change * 100:
+        return None
+    return {"dir": "down" if diff < 0 else "up", "amount": fmt_price(Decimal(abs(diff)) / 100, currency),
+            "since": prev_ts[:10]}
 
 
 def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict | None:
@@ -105,10 +97,8 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
     scan = good if good is not None else latest_scan
     results = store.results(good["id"]) if good is not None else []
     baselines = store.baselines(currency=cfg.general.currency)
-    routes = store.all_route_histories()
     itins = store.itinerary_histories()
     pct = cfg.thresholds.below_median_pct
-    caps = cfg.thresholds.max_price
     cur = cfg.general.currency
 
     scored = []
@@ -119,58 +109,48 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
         scored.append((r, fare, s))
     scored.sort(key=lambda t: rank_key(t[2], pct))
 
-    rows = []
+    by_window: dict[str | None, list[dict]] = {}  # trip name (None: no trip) -> fares, best first
     for r, fare, s in scored:
-        cents = r["price_cents"]
-        hist = itins.get((fare.origin, fare.dest, r["depart_date"], r["return_date"]), [])
-        trend = hist if len(hist) >= 2 else routes.get((fare.origin, fare.dest), [])
         matched = _match_window(cfg, fare)
         is_deal = s.is_deal(pct)
         deal_by = None
         if is_deal:
             deal_by = "median" if s.history_pct is not None and s.history_pct >= pct else "cap"
-        cap = thresholds_for(cfg, fare.dest).max_price.get(r["haul"])
-        rows.append(
+        hist = itins.get((fare.origin, fare.dest, r["depart_date"], r["return_date"]), [])
+        by_window.setdefault(matched[0].name if matched else None, []).append(
             {
                 "dest": fare.dest,
                 "dest_name": r["dest_name"],
                 "origin": fare.origin,
                 "depart": fare.depart_date.isoformat(),
                 "return": fare.return_date.isoformat(),
-                "window": matched[0].name if matched else None,
                 "shift": matched[1] if matched else None,
                 "nights": fare.trip_length,
-                "haul": r["haul"],
                 "price": fmt_price(fare.price, cur),
                 "price_num": float(fare.price),
-                "cap": cap,
                 "vs_median": None if s.history_pct is None else round(s.history_pct, 1),
-                "per_day_num": round(float(s.price_per_day), 2),
                 "is_deal": is_deal,
                 "deal_by": deal_by,
-                **_movement(cfg, hist, cents, cur),
-                "trend": [[ts[:10], c / 100] for ts, c in trend],
+                "change": _change(cfg, hist, r["price_cents"], cur),
                 "link": r["deep_link"]
                 or flights_link(fare.origin, fare.dest, fare.depart_date, fare.return_date, cur, cfg.general.country),
             }
         )
 
     today = now.date()
-    windows = _build_windows(cfg, store, rows, today)
-    other = [r for r in rows if r["window"] is None][:OTHER_MAX]
+    hauls = {r["dest"]: r["haul"] for r in results}
+    windows = _build_windows(cfg, store, by_window, hauls, today)
+    other = by_window.get(None, [])[:OTHER_MAX]
     health = _health(cfg, latest_scan, good, now)
     levels = [w["level"] for w in windows]
     meta = {
         "schema": SCHEMA,
         "today": today.isoformat(),
         "scanned_at": _iso(scan["started_at"]),
-        "latest_at": _iso(latest_scan["started_at"]),
-        "mode": scan["mode"],
         "queries": scan["queries_planned"],
         "health": health,
         "status": "bad" if any(h["level"] == "bad" for h in health) else ("warn" if health else "ok"),
-        "origins": sorted({r["origin"] for r in rows}) or cfg.general.origins,
-        "currency": cur,
+        "origins": sorted({r["origin"] for r in results}) or cfg.general.origins,
         "priced_until": (today + timedelta(days=cfg.general.horizon_days)).isoformat(),
         "counts": {
             "trips": len(windows),
@@ -179,32 +159,19 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
             "other_deals": sum(1 for r in other if r["is_deal"]),
         },
     }
-    d = cfg.dashboard
-    settings = {
-        "stale_after_hours": d.stale_after_hours,
-        "below_median_pct": pct,
-        "max_price": caps,
-        "sweet_spot": {h: [r.min, r.max] for h, r in d.sweet_spot.items()},
-        "horizon_days": cfg.general.horizon_days,
-    }
-    return {"meta": meta, "settings": settings, "windows": windows, "other": other}
+    return {"meta": meta, "windows": windows, "other": other}
 
 
-def _sweet(cfg: Config, haul: str) -> tuple[int, int]:
-    rng = cfg.dashboard.sweet_spot.get(haul)
-    return (rng.min, rng.max) if rng else (0, 0)
-
-
-def _build_windows(cfg: Config, store: Store, rows: list[dict], today: date) -> list[dict]:
+def _build_windows(cfg: Config, store: Store, by_window: dict[str | None, list[dict]], hauls: dict[str, str],
+                   today: date) -> list[dict]:
     horizon = today + timedelta(days=cfg.general.horizon_days)
     names = {d.code: d.name for d in cfg.destinations.curated}
     out = []
     for w in sorted(cfg.travel_windows, key=lambda w: w.depart):
         if w.return_on < today:
             continue
-        mine = [r for r in rows if r["window"] == w.name]
         by_route: dict[tuple[str, str], list[dict]] = {}
-        for r in mine:
+        for r in by_window.get(w.name, []):
             by_route.setdefault((r["origin"], r["dest"]), []).append(r)
 
         fares = []
@@ -221,43 +188,35 @@ def _build_windows(cfg: Config, store: Store, rows: list[dict], today: date) -> 
         fares.sort(key=lambda r: min(p["price_num"] for p in r["flex"]))
 
         priced = {r["dest"] for r in fares}
-        best = fares[0] if fares else None
         days_away = (w.depart - today).days
-        not_open = w.return_on > horizon
-        haul = best["haul"] if best else "long"  # no prices yet: the widest booking window
-        lo, hi = _sweet(cfg, haul)
-        phase = "early" if days_away > hi else ("sweet" if days_away >= lo else "late")
+        # the cheapest place's haul; no prices yet: the widest booking window
+        sweet = cfg.dashboard.sweet_spot.get(hauls[fares[0]["dest"]] if fares else "long")
+        lo, hi = (sweet.min, sweet.max) if sweet else (0, 0)
 
-        if best is None:
-            level = "closed" if not_open else "none"
+        if not fares:
+            level = "closed" if w.return_on > horizon else "none"
         elif any(r["is_deal"] for r in fares):
             level = "book"
         else:
-            level = "soon" if phase == "late" else "watch"
+            level = "soon" if days_away < lo else "watch"
 
-        cap = cfg.thresholds.max_price.get(haul)
         out.append(
             {
                 "name": w.name,
                 "id": "w-" + w.depart.isoformat(),
                 "depart": w.depart.isoformat(),
                 "return": w.return_on.isoformat(),
-                "nights": (w.return_on - w.depart).days,
+                "nights": w.nights,
                 "days_away": days_away,
                 "pto": [d.isoformat() for d in w.pto],
                 "wfh": [d.isoformat() for d in w.wfh],
                 "flex_days": w.flex_days,
-                "max_stops": w.max_stops,
-                "haul": haul,
-                "cap": cap,
                 "level": level,
-                "phase": phase,
                 "booking": {
                     "sweet_from": (w.depart - timedelta(days=hi)).isoformat(),
                     "sweet_to": (w.depart - timedelta(days=lo)).isoformat(),
                     "opens": (w.return_on - timedelta(days=cfg.general.horizon_days)).isoformat(),
                 },
-                "best": best,
                 # The cheapest cell in the trip's grid, any destination, any flex day.
                 "cheapest": min(
                     ({**p, "dest": r["dest"], "dest_name": r["dest_name"]} for r in fares for p in r["flex"]),
@@ -275,7 +234,7 @@ def _stays(cfg: Config, store: Store, w: TravelWindow, names: dict[str, str]) ->
     if not cfg.stays.enabled:
         return []
     cur = cfg.general.currency
-    nights = max((w.return_on - w.depart).days, 1)
+    nights = max(w.nights, 1)
     out = []
     for code in w.destinations:
         for kind in ("hotel", "rental"):

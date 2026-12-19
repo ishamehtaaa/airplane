@@ -113,7 +113,7 @@ class ThresholdsCfg(Model):
 
 
 class DashboardCfg(Model):
-    """Limits for the website's flights page (echoed in dashboard.json)."""
+    """Limits for the website's flights page."""
 
     sweet_spot: dict[str, Range] = {  # days before departure when fares tend to be lowest
         "short": Range(min=21, max=75),
@@ -122,7 +122,7 @@ class DashboardCfg(Model):
     }
     stale_after_hours: float = Field(default=12, gt=0)
     min_change: float = Field(default=1, ge=0)
-    lowest_after_scans: int = Field(default=3, ge=2)
+    lowest_after_scans: int = Field(default=3, ge=2)  # unused: the page stopped showing "lowest"
 
     _h = field_validator("sweet_spot")(_hauls_only)
 

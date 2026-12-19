@@ -198,25 +198,6 @@ class Store:
             "SELECT * FROM results WHERE scan_id = ? ORDER BY price_cents", (scan_id,)
         ).fetchall()
 
-    def all_route_histories(self, days: int = 90) -> dict[tuple[str, str], list[tuple[str, int]]]:
-        """(origin, dest) -> [(scan started_at, min price_cents)], oldest first."""
-        cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
-        rows = self.conn.execute(
-            """
-            SELECT r.origin, r.dest, s.started_at, MIN(r.price_cents) AS min_cents
-            FROM results r JOIN scans s ON s.id = r.scan_id
-            WHERE s.started_at >= ?
-            GROUP BY r.origin, r.dest, s.id ORDER BY s.started_at
-            """,
-            (cutoff,),
-        ).fetchall()
-        out: dict[tuple[str, str], list[tuple[str, int]]] = {}
-        for row in rows:
-            out.setdefault((row["origin"], row["dest"]), []).append(
-                (row["started_at"], row["min_cents"])
-            )
-        return out
-
     def itinerary_histories(
         self, days: int = 120
     ) -> dict[tuple[str, str, str, str], list[tuple[str, int]]]:
