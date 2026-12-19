@@ -66,27 +66,25 @@ def scan_once(
                 log(f"  {q.label} · departing {q.start:%b %d}–{q.end:%b %d}{extra}")
         if dry_run:
             return None
-        if not plan:  # no flights to price, but stays may still be due
-            _refresh_stays(cfg, store, log)
-            write_dashboard(cfg, store, cfg.data_dir(cfg_path))
-            return None
+        outcome = None
+        if plan:  # with no flights to price, stays may still be due
+            progress = None
+            if verbose:
+                def progress(q, kept, err):
+                    log(f"  {q.label}: {err or f'{kept} kept'}")
 
-        progress = None
-        if verbose:
-            def progress(q, kept, err):
-                log(f"  {q.label}: {err or f'{kept} kept'}")
-
-        via = " via FLIGHTS_PROXY" if os.environ.get("FLIGHTS_PROXY", "").strip() else ""
-        log(f"scanning {len(plan)} queries on Google Flights{via}…")
-        started = datetime.now()
-        outcome = run_scan(cfg, plan, Google(cfg.general.currency, cfg.general.country), progress)
-        finished = datetime.now()
-        store.record_scan(outcome, started, finished,
-                          lambda f: flights_link(f.origin, f.dest, f.depart_date, f.return_date,
-                                                 f.currency, cfg.general.country))
+            via = " via FLIGHTS_PROXY" if os.environ.get("FLIGHTS_PROXY", "").strip() else ""
+            log(f"scanning {len(plan)} queries on Google Flights{via}…")
+            started = datetime.now()
+            outcome = run_scan(cfg, plan, Google(cfg.general.currency, cfg.general.country), progress)
+            finished = datetime.now()
+            store.record_scan(outcome, started, finished,
+                              lambda f: flights_link(f.origin, f.dest, f.depart_date, f.return_date,
+                                                     f.currency, cfg.general.country))
         _refresh_stays(cfg, store, log)
         write_dashboard(cfg, store, cfg.data_dir(cfg_path))
 
+    if outcome is not None:
         log(f"done in {(finished - started).total_seconds() / 60:.1f}m: {len(outcome.fares)} fares, "
             f"{len(outcome.failures)} failed, {outcome.queries_empty} empty")
         for q, err in outcome.failures[:10]:
@@ -94,7 +92,7 @@ def scan_once(
         if outcome.queries_run and outcome.queries_empty == outcome.queries_run:
             log("WARNING: every query came back empty. Google is probably blocking this machine; "
                 "the dashboard keeps the last good scan.")
-        return outcome
+    return outcome
 
 
 def _refresh_stays(cfg: Config, store: Store, log: Log) -> None:
