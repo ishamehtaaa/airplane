@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from .config import HAUL_CLASSES, Config, TravelWindow
+from .config import Config, TravelWindow
 from .google import FareResult, flights_link
 from .scoring import RouteBaseline, rank_key, score
 from .store import Store
@@ -158,8 +158,6 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
                 "shift": matched[1] if matched else None,
                 "nights": fare.trip_length,
                 "haul": r["haul"],
-                "stops": r["stops"],
-                "airline": r["airline"],
                 "price": fmt_price(fare.price, cur),
                 "price_num": float(fare.price),
                 "cap": cap,
@@ -243,8 +241,7 @@ def _build_windows(cfg: Config, store: Store, rows: list[dict], today: date) -> 
         best = fares[0] if fares else None
         days_away = (w.depart - today).days
         not_open = w.return_on > horizon
-        haul = best["haul"] if best else max(
-            (r["haul"] for r in fares), key=HAUL_CLASSES.index, default="long")
+        haul = best["haul"] if best else "long"  # no prices yet: the widest booking window
         lo, hi = _sweet(cfg, haul)
         phase = "early" if days_away > hi else ("sweet" if days_away >= lo else "late")
 

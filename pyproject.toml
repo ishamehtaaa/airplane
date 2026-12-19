@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Personal flight-deals scanner tuned to your schedule"
 readme = "README.md"
 authors = [
-    { name = "Isha Mehta", email = "isha.mehta@asteralabs.com" }
+    { name = "Isha Mehta" }
 ]
 requires-python = ">=3.12"
 dependencies = [

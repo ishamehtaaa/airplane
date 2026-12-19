@@ -90,9 +90,12 @@ def serve(config_path: Path | None, port: int) -> None:
             token = os.environ.get("FLIGHTS_SETTINGS_TOKEN", "").strip()
             if token and self.headers.get("Authorization", "") != f"Bearer {token}":
                 return self._json(401, {"error": "bad settings token"})
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > 1_000_000:
-                return self._json(413, {"error": "too big"})
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self._json(400, {"error": "bad Content-Length"})
+            if not 0 <= length <= 1_000_000:
+                return self._json(413 if length > 0 else 400, {"error": "too big" if length > 0 else "bad Content-Length"})
             try:
                 new = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(new, dict):
@@ -128,3 +131,6 @@ def serve(config_path: Path | None, port: int) -> None:
     httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True, name="api").start()
     print(f"[watch] dashboard data + settings API on :{port}", flush=True)
+    if not os.environ.get("FLIGHTS_SETTINGS_TOKEN", "").strip():
+        print("[watch] WARNING: FLIGHTS_SETTINGS_TOKEN is not set, so anything on the Docker network can "
+              "change your settings. Set the same value in this .env and the website's .env.", flush=True)

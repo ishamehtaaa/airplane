@@ -48,23 +48,6 @@ CREATE TABLE IF NOT EXISTS results (
 );
 CREATE INDEX IF NOT EXISTS idx_results_route ON results(origin, dest, trip_length);
 CREATE INDEX IF NOT EXISTS idx_results_scan ON results(scan_id);
-CREATE TABLE IF NOT EXISTS notified (
-  origin TEXT NOT NULL,
-  dest TEXT NOT NULL,
-  depart_date TEXT NOT NULL,
-  return_date TEXT NOT NULL,
-  price_cents INTEGER NOT NULL,
-  currency TEXT NOT NULL DEFAULT '',
-  notified_at TEXT NOT NULL,
-  PRIMARY KEY (origin, dest, depart_date, return_date)
-);
-CREATE TABLE IF NOT EXISTS feed_seen (
-  source TEXT NOT NULL,
-  guid TEXT NOT NULL,
-  title TEXT NOT NULL,
-  seen_at TEXT NOT NULL,
-  PRIMARY KEY (source, guid)
-);
 CREATE TABLE IF NOT EXISTS airports (
   iata TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -290,7 +273,7 @@ class Store:
         row = self._last_stays(dest, kind, check_in, check_out, guests)
         return None if row is None else (row["searched_at"], json.loads(row["stays_json"]))
 
-    # -- airports: IATA coordinates for distance-derived haul (see geo.py) ---
+    # -- airports: IATA coordinates for distance-derived haul (see places.py) ---
 
     def airport(self, iata: str) -> sqlite3.Row | None:
         self._seed_airports()
