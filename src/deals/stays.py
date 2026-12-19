@@ -115,8 +115,8 @@ def plan(cfg: Config, store: Store, today: date) -> list[Search]:
         for code in w.destinations:
             for kind in KINDS:
                 s = Search(w.name, code, names.get(code, code), kind, w.depart, w.return_on)
-                last = store.last_stay_search(code, kind, w.depart, w.return_on, guests)
-                age = (today - last.date()).days if last else 10_000
+                last = store.latest_stays(code, kind, w.depart, w.return_on, guests)
+                age = (today - datetime.fromisoformat(last[0]).date()).days if last else 10_000
                 if age >= cfg.stays.refresh_days:
                     due.append((-age, w.depart, s))
     due.sort(key=lambda t: (t[0], t[1]))

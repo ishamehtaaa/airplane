@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import statistics
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Self
@@ -188,27 +188,15 @@ class Store:
             )
         return out
 
-    def latest_scan(self) -> tuple[sqlite3.Row, list[sqlite3.Row]] | None:
-        scan = self.conn.execute("SELECT * FROM scans ORDER BY id DESC LIMIT 1").fetchone()
-        if scan is None:
-            return None
-        results = self.conn.execute(
-            "SELECT * FROM results WHERE scan_id = ? ORDER BY price_cents", (scan["id"],)
-        ).fetchall()
-        return scan, results
+    def latest_scan(self, priced: bool = False) -> sqlite3.Row | None:
+        """The most recent scan; with priced, the most recent that found any fare."""
+        where = " WHERE EXISTS (SELECT 1 FROM results r WHERE r.scan_id = s.id)" if priced else ""
+        return self.conn.execute(f"SELECT * FROM scans s{where} ORDER BY id DESC LIMIT 1").fetchone()
 
-    def latest_good_scan(self) -> tuple[sqlite3.Row, list[sqlite3.Row]] | None:
-        """Most recent scan that produced at least one fare."""
-        scan = self.conn.execute(
-            "SELECT * FROM scans s WHERE EXISTS (SELECT 1 FROM results r WHERE r.scan_id = s.id)"
-            " ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        if scan is None:
-            return None
-        results = self.conn.execute(
-            "SELECT * FROM results WHERE scan_id = ? ORDER BY price_cents", (scan["id"],)
+    def results(self, scan_id: int) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM results WHERE scan_id = ? ORDER BY price_cents", (scan_id,)
         ).fetchall()
-        return scan, results
 
     def all_route_histories(self, days: int = 90) -> dict[tuple[str, str], list[tuple[str, int]]]:
         """(origin, dest) -> [(scan started_at, min price_cents)], oldest first."""
@@ -269,20 +257,13 @@ class Store:
             "SELECT COUNT(*) FROM stay_searches WHERE searched_at >= ?", (since.isoformat(timespec="seconds"),)
         ).fetchone()[0]
 
-    def _last_stays(self, dest: str, kind: str, check_in: str, check_out: str, guests: int) -> sqlite3.Row | None:
-        return self.conn.execute(
-            "SELECT * FROM stay_searches WHERE dest = ? AND kind = ? AND check_in = ? AND check_out = ?"
-            " AND guests = ? AND stays_json IS NOT NULL ORDER BY id DESC LIMIT 1",
-            (dest, kind, check_in, check_out, guests),
-        ).fetchone()
-
-    def last_stay_search(self, dest: str, kind: str, check_in, check_out, guests: int) -> datetime | None:
-        row = self._last_stays(dest, kind, check_in.isoformat(), check_out.isoformat(), guests)
-        return None if row is None else datetime.fromisoformat(row["searched_at"])
-
-    def latest_stays(self, dest: str, kind: str, check_in: str, check_out: str, guests: int) -> tuple[str, list[dict]] | None:
+    def latest_stays(self, dest: str, kind: str, check_in: date, check_out: date, guests: int) -> tuple[str, list[dict]] | None:
         """(searched_at, stays) from the last search that worked."""
-        row = self._last_stays(dest, kind, check_in, check_out, guests)
+        row = self.conn.execute(
+            "SELECT searched_at, stays_json FROM stay_searches WHERE dest = ? AND kind = ? AND check_in = ?"
+            " AND check_out = ? AND guests = ? AND stays_json IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (dest, kind, check_in.isoformat(), check_out.isoformat(), guests),
+        ).fetchone()
         return None if row is None else (row["searched_at"], json.loads(row["stays_json"]))
 
     # -- airports: IATA coordinates for distance-derived haul (see places.py) ---

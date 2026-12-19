@@ -98,12 +98,12 @@ def _movement(cfg: Config, hist: list[tuple[str, int]], cents: int, currency: st
 
 def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict | None:
     now = now or datetime.now()
-    latest = store.latest_scan()
-    if latest is None:
+    latest_scan = store.latest_scan()
+    if latest_scan is None:
         return None
-    latest_scan = latest[0]
-    good = store.latest_good_scan()
-    scan, results = good if good is not None else (latest_scan, [])
+    good = store.latest_scan(priced=True)
+    scan = good if good is not None else latest_scan
+    results = store.results(good["id"]) if good is not None else []
     baselines = store.baselines(currency=cfg.general.currency)
     routes = store.all_route_histories()
     itins = store.itinerary_histories()
@@ -158,7 +158,7 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
     today = now.date()
     windows = _build_windows(cfg, store, rows, today)
     other = [r for r in rows if r["window"] is None][:OTHER_MAX]
-    health = _health(cfg, latest_scan, good[0] if good else None, now)
+    health = _health(cfg, latest_scan, good, now)
     levels = [w["level"] for w in windows]
     meta = {
         "schema": SCHEMA,
@@ -279,7 +279,7 @@ def _stays(cfg: Config, store: Store, w: TravelWindow, names: dict[str, str]) ->
     out = []
     for code in w.destinations:
         for kind in ("hotel", "rental"):
-            found = store.latest_stays(code, kind, w.depart.isoformat(), w.return_on.isoformat(), cfg.stays.guests)
+            found = store.latest_stays(code, kind, w.depart, w.return_on, cfg.stays.guests)
             if found is None:
                 continue
             at, stays = found
