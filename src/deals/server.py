@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -39,10 +40,13 @@ def _settings_payload(cfg: Config, cfg_path: Path) -> dict:
         for p in curated:
             row = store.airport(p.code)
             airports[p.code] = None if row is None else f"{row['name']}, {row['country']}"
+        month = datetime.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        stays_used = store.stay_searches_since(month)
     finally:
         store.close()
     return {"settings": editable_settings(cfg), "hauls": hauls, "airports": airports,
-            "origin": cfg.general.origins[0], "currency": cfg.general.currency}
+            "origin": cfg.general.origins[0], "currency": cfg.general.currency,
+            "stays_used": stays_used, "stays_key": bool(os.environ.get("SERPAPI_KEY", "").strip())}
 
 
 def serve(config_path: Path | None, port: int) -> None:

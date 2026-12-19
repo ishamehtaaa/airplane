@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 HAUL_CLASSES = ("short", "medium", "long")
 # Sections that live in settings.json rather than config.toml:
-EDITABLE = ("destinations", "travel_windows", "thresholds", "dashboard")
+EDITABLE = ("destinations", "travel_windows", "thresholds", "dashboard", "stays")
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config.toml"
 
 
@@ -127,6 +127,15 @@ class DashboardCfg(Model):
     _h = field_validator("sweet_spot")(_hauls_only)
 
 
+class StaysCfg(Model):
+    """Hotels and vacation rentals for your trips (SerpApi Google Hotels)."""
+
+    enabled: bool = True
+    guests: int = Field(default=2, ge=1, le=6)
+    refresh_days: int = Field(default=3, ge=1, le=30)  # search a trip's place again after this long
+    monthly_searches: int = Field(default=240, ge=0, le=100_000)  # SerpApi's free plan is 250
+
+
 class TravelWindow(Model):
     name: str = Field(min_length=1)
     depart: date
@@ -164,6 +173,7 @@ class Config(Model):
     travel_windows: list[TravelWindow] = []
     thresholds: ThresholdsCfg = ThresholdsCfg()
     dashboard: DashboardCfg = DashboardCfg()
+    stays: StaysCfg = StaysCfg()
 
     @field_validator("trip_length")
     @classmethod

@@ -11,6 +11,12 @@ Watches Google Flights prices from Vancouver for two things:
    confirmed on Google Flights (at most 10 queries) before they are shown.
    This catches the cheap week in Lisbon you'd never have thought to search.
 
+3. **Stays**: hotels and vacation rentals for each trip's places, on the
+   trip's own dates, from Google Hotels via [SerpApi](https://serpapi.com/google-hotels-api)
+   (cheapest first, rated 4+). The free plan is 250 searches a month, so they
+   are rationed: a place is searched again only every few days, and the
+   monthly budget is spread evenly over the month (`stays` in settings).
+
 Prices go into SQLite (`var/deals.db`), so each route learns its own usual
 price over time.
 
@@ -35,6 +41,7 @@ uv run deals watch --serve 8080   # what the server runs
 you'd stay per haul (short/medium/long by distance), and scan pacing.
 
 Secrets go in `.env` (see `.env.example`): `TRAVELPAYOUTS_TOKEN` (explore is skipped without it),
+`SERPAPI_KEY` (stays are skipped without it),
 and on the server `FLIGHTS_PROXY`.
 
 ## What counts as a deal
@@ -75,5 +82,5 @@ so Google requests go through Cloudflare WARP (`FLIGHTS_PROXY`).
 `src/deals/`: `cli.py` (commands, the scan routine), `scan.py` (queries and
 running them), `explore.py` (cached-price sweep), `google.py` (fli),
 `scoring.py`, `store.py` (SQLite), `dashboard.py` (website data),
-`server.py` (internal API), `places.py`
+`stays.py` (hotels and rentals), `server.py` (internal API), `places.py`
 (haul and names), `config.py`.

@@ -3,6 +3,7 @@ can compare against history."""
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import statistics
 from datetime import datetime, timedelta
@@ -73,6 +74,19 @@ CREATE TABLE IF NOT EXISTS airports (
   lon REAL NOT NULL,
   tz TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS stay_searches (
+  id INTEGER PRIMARY KEY,
+  searched_at TEXT NOT NULL,
+  dest TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  check_in TEXT NOT NULL,
+  check_out TEXT NOT NULL,
+  guests INTEGER NOT NULL,
+  currency TEXT NOT NULL,
+  stays_json TEXT,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_stay_searches_trip ON stay_searches(dest, kind, check_in, check_out, guests);
 PRAGMA user_version = 3;
 """
 
@@ -242,6 +256,39 @@ class Store:
             key = (row["origin"], row["dest"], row["depart_date"], row["return_date"])
             out.setdefault(key, []).append((row["started_at"], row["cents"]))
         return out
+
+    # -- stays: one row per SerpApi search (failed ones too: they're budget) --
+
+    def record_stay_search(self, s, guests: int, currency: str, stays: list[dict] | None, error: str | None) -> None:
+        self.conn.execute(
+            "INSERT INTO stay_searches (searched_at, dest, kind, check_in, check_out, guests, currency,"
+            " stays_json, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (datetime.now().isoformat(timespec="seconds"), s.dest, s.kind, s.check_in.isoformat(),
+             s.check_out.isoformat(), guests, currency,
+             None if stays is None else json.dumps(stays, ensure_ascii=False), error),
+        )
+        self.conn.commit()
+
+    def stay_searches_since(self, since: datetime) -> int:
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM stay_searches WHERE searched_at >= ?", (since.isoformat(timespec="seconds"),)
+        ).fetchone()[0]
+
+    def _last_stays(self, dest: str, kind: str, check_in: str, check_out: str, guests: int) -> sqlite3.Row | None:
+        return self.conn.execute(
+            "SELECT * FROM stay_searches WHERE dest = ? AND kind = ? AND check_in = ? AND check_out = ?"
+            " AND guests = ? AND stays_json IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (dest, kind, check_in, check_out, guests),
+        ).fetchone()
+
+    def last_stay_search(self, dest: str, kind: str, check_in, check_out, guests: int) -> datetime | None:
+        row = self._last_stays(dest, kind, check_in.isoformat(), check_out.isoformat(), guests)
+        return None if row is None else datetime.fromisoformat(row["searched_at"])
+
+    def latest_stays(self, dest: str, kind: str, check_in: str, check_out: str, guests: int) -> tuple[str, list[dict]] | None:
+        """(searched_at, stays) from the last search that worked."""
+        row = self._last_stays(dest, kind, check_in, check_out, guests)
+        return None if row is None else (row["searched_at"], json.loads(row["stays_json"]))
 
     # -- airports: IATA coordinates for distance-derived haul (see geo.py) ---
 

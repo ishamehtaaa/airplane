@@ -13,7 +13,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from . import explore
+from . import explore, stays
 from .config import Config, load_config, load_env_file
 from .dashboard import baseline_for, fmt_price, thresholds_for, write_dashboard
 from .google import Google, flights_link
@@ -69,7 +69,11 @@ def scan_once(
             for q in plan:
                 extra = f" · usual ~{q.typical:.0f}" if q.typical else ""
                 log(f"  {q.label} · departing {q.start:%b %d}–{q.end:%b %d}{extra}")
-        if dry_run or not plan:
+        if dry_run:
+            return None
+        if not plan:  # no flights to price, but stays may still be due
+            _refresh_stays(cfg, store, log)
+            write_dashboard(cfg, store, cfg.data_dir(cfg_path) / "dashboard.json")
             return None
 
         progress = None
@@ -85,6 +89,7 @@ def scan_once(
         store.record_scan(outcome, started, finished,
                           lambda f: flights_link(f.origin, f.dest, f.depart_date, f.return_date,
                                                  f.currency, cfg.general.country))
+        _refresh_stays(cfg, store, log)
         write_dashboard(cfg, store, cfg.data_dir(cfg_path) / "dashboard.json")
 
         log(f"done in {(finished - started).total_seconds() / 60:.1f}m: {len(outcome.fares)} fares, "
@@ -97,6 +102,21 @@ def scan_once(
         return outcome
     finally:
         store.close()
+
+
+def _refresh_stays(cfg: Config, store: Store, log: Log) -> None:
+    """Hotels and rentals for your trips, within the monthly SerpApi budget.
+    Never lets a stays problem cost the flight scan its dashboard."""
+    key = os.environ.get("SERPAPI_KEY", "").strip()
+    if not cfg.stays.enabled:
+        return
+    if not key:
+        log("stays: skipped, SERPAPI_KEY is not set")
+        return
+    try:
+        stays.refresh(cfg, store, key, log)
+    except Exception as e:
+        log(f"stays: crashed: {e!r}")
 
 
 def _is_deal(cfg: Config, baselines: dict, sf: ScanFare):

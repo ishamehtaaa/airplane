@@ -175,7 +175,7 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
         )
 
     today = now.date()
-    windows = _build_windows(cfg, rows, today)
+    windows = _build_windows(cfg, store, rows, today)
     other = [r for r in rows if r["window"] is None][:OTHER_MAX]
     health = _health(cfg, latest_scan, good[0] if good else None, now)
     levels = [w["level"] for w in windows]
@@ -214,7 +214,7 @@ def _sweet(cfg: Config, haul: str) -> tuple[int, int]:
     return (rng.min, rng.max) if rng else (0, 0)
 
 
-def _build_windows(cfg: Config, rows: list[dict], today: date) -> list[dict]:
+def _build_windows(cfg: Config, store: Store, rows: list[dict], today: date) -> list[dict]:
     horizon = today + timedelta(days=cfg.general.horizon_days)
     names = {d.code: d.name for d in cfg.destinations.curated}
     out = []
@@ -284,8 +284,43 @@ def _build_windows(cfg: Config, rows: list[dict], today: date) -> list[dict]:
                     key=lambda p: p["price_num"], default=None),
                 "fares": fares,
                 "missing": [{"dest": c, "dest_name": names.get(c, c)} for c in w.destinations if c not in priced],
+                "stays": _stays(cfg, store, w, names),
             }
         )
+    return out
+
+
+def _stays(cfg: Config, store: Store, w: TravelWindow, names: dict[str, str]) -> list[dict]:
+    """The last hotel and rental search for each of the trip's places, cheapest first."""
+    if not cfg.stays.enabled:
+        return []
+    cur = cfg.general.currency
+    nights = max((w.return_on - w.depart).days, 1)
+    out = []
+    for code in w.destinations:
+        for kind in ("hotel", "rental"):
+            found = store.latest_stays(code, kind, w.depart.isoformat(), w.return_on.isoformat(), cfg.stays.guests)
+            if found is None:
+                continue
+            at, stays = found
+            items = []
+            for x in stays:
+                night = Decimal(x["night_cents"]) / 100
+                total = Decimal(x["total_cents"]) / 100 if x.get("total_cents") else night * nights
+                items.append({
+                    "name": x["name"],
+                    "type": x.get("type"),
+                    "night": fmt_price(night, cur),
+                    "night_num": float(night),
+                    "total": fmt_price(total, cur),
+                    "total_num": float(total),
+                    "rating": x.get("rating"),
+                    "reviews": x.get("reviews"),
+                    "thumbnail": x.get("thumbnail"),
+                    "link": x["link"],
+                })
+            out.append({"dest": code, "dest_name": names.get(code, code), "kind": kind,
+                        "searched_at": _iso(at), "guests": cfg.stays.guests, "items": items})
     return out
 
 
