@@ -64,22 +64,6 @@ class ScanCfg(Model):
     min_gap_minutes: float = Field(default=30, ge=0)
 
 
-class NotifyCfg(Model):
-    # Re-alert a known deal only if its price drops at least this much more:
-    renotify_drop_pct: float = Field(default=5.0, ge=0, le=90)
-
-
-class FeedSource(Model):
-    name: str = Field(min_length=1)
-    url: str
-
-
-class FeedsCfg(Model):
-    sources: list[FeedSource] = []
-    include: list[str] = []  # case-insensitive substrings; empty = keep all
-    exclude: list[str] = []  # always wins over include
-
-
 # --- edited on the website (settings.json) -----------------------------------
 
 
@@ -176,8 +160,6 @@ class Config(Model):
     trip_length: dict[str, Range]  # nights per haul, for fares found by explore
     hauls: HaulsCfg = HaulsCfg()
     scan: ScanCfg = ScanCfg()
-    notify: NotifyCfg = NotifyCfg()
-    feeds: FeedsCfg = FeedsCfg()
     destinations: DestinationsCfg = DestinationsCfg()
     travel_windows: list[TravelWindow] = []
     thresholds: ThresholdsCfg = ThresholdsCfg()

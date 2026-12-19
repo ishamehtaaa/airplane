@@ -1,4 +1,4 @@
-"""deals scan / watch / dashboard / feeds / notify-test."""
+"""deals scan / watch / dashboard."""
 
 from __future__ import annotations
 
@@ -14,14 +14,12 @@ from rich.console import Console
 from rich.table import Table
 
 from . import explore
-from . import notify as tg
 from .config import Config, load_config, load_env_file
 from .dashboard import baseline_for, fmt_price, thresholds_for, write_dashboard
-from .feeds import poll as poll_feeds
 from .google import Google, flights_link
 from .scan import ScanFare, ScanOutcome, explore_queries, run_scan, trip_queries
 from .scoring import rank_key, score
-from .store import Store, cents
+from .store import Store
 
 app = typer.Typer(help="Personal flight-deals scanner tuned to your schedule.", no_args_is_help=True)
 console = Console()
@@ -44,10 +42,10 @@ def _store(cfg: Config, cfg_path: Path) -> Store:
 
 def scan_once(
     cfg: Config, cfg_path: Path, origins: list[str], log: Log, *,
-    use_explore: bool = True, dry_run: bool = False, notify: bool = False, verbose: bool = False,
+    use_explore: bool = True, dry_run: bool = False, verbose: bool = False,
 ) -> ScanOutcome | None:
-    """Price your trips, plus whatever explore finds; record it, rebuild the
-    dashboard data, and (with notify) send new deals to Telegram."""
+    """Price your trips, plus whatever explore finds; record it and rebuild the
+    dashboard data."""
     today = date.today()
     store = _store(cfg, cfg_path)
     try:
@@ -96,8 +94,6 @@ def scan_once(
         if outcome.queries_run and outcome.queries_empty == outcome.queries_run:
             log("WARNING: every query came back empty. Google is probably blocking this machine; "
                 "the dashboard keeps the last good scan.")
-        if notify:
-            _notify(cfg, store, outcome, log)
         return outcome
     finally:
         store.close()
@@ -106,41 +102,6 @@ def scan_once(
 def _is_deal(cfg: Config, baselines: dict, sf: ScanFare):
     s = score(sf.fare, sf.query.haul, thresholds_for(cfg, sf.fare.dest), baseline_for(cfg, baselines, sf.fare, sf.query.typical))
     return s, s.is_deal(cfg.thresholds.below_median_pct)
-
-
-def _notify(cfg: Config, store: Store, outcome: ScanOutcome, log: Log) -> None:
-    if not tg.configured():
-        log("telegram: not configured, no alerts sent")
-        return
-    store.prune_notified()
-    baselines = store.baselines(currency=cfg.general.currency)
-    pct = cfg.thresholds.below_median_pct
-    alerts, keys = [], {}
-    for sf in outcome.fares:
-        if sf.is_flex:  # neighbouring trip dates are dashboard suggestions, not alerts
-            continue
-        s, deal = _is_deal(cfg, baselines, sf)
-        f = sf.fare
-        key = (f.origin, f.dest, f.depart_date.isoformat(), f.return_date.isoformat(), cents(f.price), f.currency)
-        if not deal or not store.is_new_deal(*key[:5], cfg.notify.renotify_drop_pct, f.currency):
-            continue
-        a = tg.DealAlert(
-            dest_name=sf.query.dest_name, route=f"{f.origin}→{f.dest}", depart=f.depart_date,
-            ret=f.return_date, price=fmt_price(f.price, f.currency),
-            pct_below=s.history_pct if s.history_pct is not None and s.history_pct >= pct else None,
-            link=flights_link(f.origin, f.dest, f.depart_date, f.return_date, f.currency, cfg.general.country),
-        )
-        alerts.append(a)
-        keys[id(a)] = key
-    if not alerts:
-        log("telegram: no new deals")
-        return
-    sent, errors = tg.send_all(tg.deal_messages(alerts))
-    for a in sent:
-        store.mark_notified(*keys[id(a)])
-    for err in errors:
-        log(f"telegram failed: {err}")
-    log(f"telegram: {len(sent)}/{len(alerts)} new deals sent")
 
 
 def _print_fares(cfg: Config, cfg_path: Path, outcome: ScanOutcome, show_all: bool) -> None:
@@ -191,14 +152,13 @@ def scan(
     no_explore: bool = typer.Option(False, "--no-explore", help="Only price your trips"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be priced; no Google queries"),
     show_all: bool = typer.Option(False, "--all", help="Show every fare, not just deals"),
-    notify: bool = typer.Option(False, "--notify", help="Send new deals to Telegram"),
 ) -> None:
     """Price your trips and explore for cheap fares elsewhere."""
     cfg, cfg_path = _load(config_path)
     origins = [o.upper() for o in origin] if origin else cfg.general.origins
     log = lambda m: console.print(m, markup=False, highlight=False)  # noqa: E731
     outcome = scan_once(cfg, cfg_path, origins, log, use_explore=not no_explore,
-                        dry_run=dry_run, notify=notify, verbose=True)
+                        dry_run=dry_run, verbose=True)
     if outcome is not None:
         _print_fares(cfg, cfg_path, outcome, show_all)
 
@@ -211,7 +171,7 @@ def watch(
     to_hour: int = typer.Option(23, min=0, max=23, help="No scans at/after this local hour"),
     serve: int = typer.Option(0, "--serve", help="Serve /data.json and the settings API on this port (0 = off)"),
 ) -> None:
-    """Run forever: scan, alert and poll feeds on a schedule. Made for a container."""
+    """Run forever: scan on a schedule. Made for a container."""
     from .server import serve as start_server
     from .server import settings_saved
 
@@ -238,18 +198,9 @@ def watch(
         if from_hour <= now.hour < to_hour:
             last_start = now
             try:
-                scan_once(cfg, cfg_path, cfg.general.origins, log, notify=True)
+                scan_once(cfg, cfg_path, cfg.general.origins, log)
             except Exception as e:  # a bad scan must not kill the watcher
                 log(f"scan crashed: {e!r}")
-        if cfg.feeds.sources:  # deal blogs are polled every loop, even at night
-            store = _store(cfg, cfg_path)
-            try:
-                poll_feeds(cfg, store, notify=True, log=log)
-            except Exception as e:
-                log(f"feed poll crashed: {e!r}")
-            finally:
-                store.close()
-
         wake = now + timedelta(hours=every_hours)
         if wake.hour >= to_hour:
             wake = (wake + timedelta(days=1)).replace(hour=from_hour, minute=0, second=0)
@@ -281,34 +232,3 @@ def dashboard(config_path: Optional[Path] = CONFIG_OPT) -> None:
         console.print("[yellow]no scans recorded yet; run `deals scan` first[/]")
         raise typer.Exit(1)
     console.print(f"wrote {out}")
-
-
-@app.command()
-def feeds(
-    config_path: Optional[Path] = CONFIG_OPT,
-    notify: bool = typer.Option(False, "--notify", help="Send new posts to Telegram"),
-) -> None:
-    """Check the deal-blog feeds in config.toml for new posts."""
-    cfg, cfg_path = _load(config_path)
-    store = _store(cfg, cfg_path)
-    try:
-        fresh = poll_feeds(cfg, store, notify=notify, log=lambda m: console.print(m, markup=False))
-    finally:
-        store.close()
-    for it in fresh:
-        console.print(f"{it.source} · {it.title}\n  [dim]{it.link}[/]")
-    if not fresh:
-        console.print("[dim]no new posts[/]")
-
-
-@app.command("notify-test")
-def notify_test(config_path: Optional[Path] = CONFIG_OPT) -> None:
-    """Send a test message to Telegram."""
-    _load(config_path)
-    if not tg.configured():
-        console.print("[red]set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID (in .env)[/]")
-        raise typer.Exit(1)
-    err = tg.send("✈️ <b>Test</b>: flight-deal alerts work.")
-    console.print("[green]sent[/]" if err is None else f"[red]failed:[/] {err}")
-    if err:
-        raise typer.Exit(1)

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import sqlite3
 import statistics
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
@@ -201,56 +201,6 @@ class Store:
         ).fetchall()
         return scan, results
 
-    def is_new_deal(self, origin: str, dest: str, depart: str, ret: str,
-                    price_cents: int, renotify_drop_pct: float,
-                    currency: str = "") -> bool:
-        """True if this exact trip was never notified, its currency has since
-        changed, or its price has since dropped by at least renotify_drop_pct."""
-        row = self.conn.execute(
-            "SELECT price_cents, currency FROM notified WHERE origin=? AND dest=? AND depart_date=? AND return_date=?",
-            (origin, dest, depart, ret),
-        ).fetchone()
-        if row is None:
-            return True
-        # cents in different currencies aren't comparable; a currency switch
-        # means the stored price can't suppress this alert. Legacy rows (and
-        # callers) with '' are treated as same-currency.
-        if currency and row["currency"] and row["currency"] != currency:
-            return True
-        # strict drop required: with renotify_drop_pct=0 an equal price must
-        # NOT re-notify every scan
-        return (
-            price_cents < row["price_cents"]
-            and price_cents <= row["price_cents"] * (1 - renotify_drop_pct / 100)
-        )
-
-    def mark_notified(self, origin: str, dest: str, depart: str, ret: str,
-                      price_cents: int, currency: str = "") -> None:
-        self.conn.execute(
-            "INSERT INTO notified (origin, dest, depart_date, return_date, price_cents,"
-            " currency, notified_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-            " ON CONFLICT(origin, dest, depart_date, return_date)"
-            " DO UPDATE SET price_cents=excluded.price_cents,"
-            " currency=excluded.currency, notified_at=excluded.notified_at",
-            (origin, dest, depart, ret, price_cents, currency,
-             datetime.now().isoformat(timespec="seconds")),
-        )
-        self.conn.commit()
-
-    def prune_notified(self, today: date | None = None) -> None:
-        """Drop records for trips whose departure date has passed.
-
-        Compared against the local calendar date computed in Python — SQLite's
-        date('now') is UTC, which in an evening local run would treat today's
-        departures as past, prune them, and let the next scan re-alert them.
-        """
-        if today is None:
-            today = datetime.now().date()
-        self.conn.execute(
-            "DELETE FROM notified WHERE depart_date < ?", (today.isoformat(),)
-        )
-        self.conn.commit()
-
     def all_route_histories(self, days: int = 90) -> dict[tuple[str, str], list[tuple[str, int]]]:
         """(origin, dest) -> [(scan started_at, min price_cents)], oldest first."""
         cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
@@ -333,37 +283,4 @@ class Store:
                 for a in airportsdata.load("IATA").values()
             ],
         )
-        self.conn.commit()
-
-    # -- feed_seen: blog/RSS posts already announced (see feeds.py) ----------
-
-    def seen_feed_sources(self) -> set[str]:
-        """Source names with at least one feed_seen row (used to detect a
-        source's very first poll, which is seeded silently)."""
-        rows = self.conn.execute("SELECT DISTINCT source FROM feed_seen").fetchall()
-        return {row["source"] for row in rows}
-
-    def unseen_feed_items(self, items: list) -> list:
-        """Items (anything with .source/.guid) whose (source, guid) is absent."""
-        out = []
-        for it in items:
-            row = self.conn.execute(
-                "SELECT 1 FROM feed_seen WHERE source = ? AND guid = ?",
-                (it.source, it.guid),
-            ).fetchone()
-            if row is None:
-                out.append(it)
-        return out
-
-    def mark_feed_seen(self, items: list) -> None:
-        now = datetime.now().isoformat(timespec="seconds")
-        self.conn.executemany(
-            "INSERT OR IGNORE INTO feed_seen (source, guid, title, seen_at) VALUES (?, ?, ?, ?)",
-            [(it.source, it.guid, it.title, now) for it in items],
-        )
-        self.conn.commit()
-
-    def prune_feed_seen(self, days: int = 90) -> None:
-        cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
-        self.conn.execute("DELETE FROM feed_seen WHERE seen_at < ?", (cutoff,))
         self.conn.commit()

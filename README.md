@@ -8,12 +8,11 @@ Watches Google Flights prices from Vancouver for two things:
    *anywhere*, and to each of your places, for every month Google prices, from the free
    [Travelpayouts](https://www.travelpayouts.com) (Aviasales) Data API. Fares well under a
    route's usual price, or under your price limit for your own places, are
-   confirmed on Google Flights (at most 10 queries) before they are shown or alerted.
+   confirmed on Google Flights (at most 10 queries) before they are shown.
    This catches the cheap week in Lisbon you'd never have thought to search.
 
 Prices go into SQLite (`var/deals.db`), so each route learns its own usual
-price over time. New deals go to Telegram. Deal-blog feeds (YVR Deals) are
-polled too, for mistake fares that price scans can't see.
+price over time.
 
 The website (`/flights`, also `deals.ishamehta.ca`) shows the results. This
 repo writes `var/dashboard.json` for it and serves a small internal API;
@@ -29,16 +28,13 @@ uv run deals scan --no-explore # trips only
 uv run deals scan --all        # every fare, not just deals
 uv run deals scan --origin YVR --origin YXX
 uv run deals dashboard         # rebuild var/dashboard.json from stored scans
-uv run deals feeds             # new deal-blog posts
-uv run deals notify-test       # check Telegram works
 uv run deals watch --serve 8080   # what the server runs
 ```
 
 `config.toml` holds scanner settings: currency, origins, how many nights
-you'd stay per haul (short/medium/long by distance), scan pacing and feeds.
+you'd stay per haul (short/medium/long by distance), and scan pacing.
 
-Secrets go in `.env` (see `.env.example`): `TELEGRAM_BOT_TOKEN`,
-`TELEGRAM_CHAT_ID`, `TRAVELPAYOUTS_TOKEN` (explore is skipped without it),
+Secrets go in `.env` (see `.env.example`): `TRAVELPAYOUTS_TOKEN` (explore is skipped without it),
 and on the server `FLIGHTS_PROXY`.
 
 ## What counts as a deal
@@ -53,10 +49,9 @@ the short-haul limit.
 
 ## Server
 
-`deals watch` loops forever: scan, send new deals to Telegram, poll feeds,
-then sleep until the next slot (every 3 h, 06:00–23:00, plus up to 10 minutes of jitter).
-A deal is alerted once per exact trip, and again only if it drops another
-`renotify_drop_pct`. Saving settings on the website triggers a scan.
+`deals watch` loops forever: scan, then sleep until the next slot (every 3 h,
+06:00–23:00, plus up to 10 minutes of jitter). Saving settings on the website
+triggers a scan.
 
 With `--serve 8080` it serves, on the internal Docker network only:
 `GET /data.json`, `GET|PUT /settings`, `GET /airports?q=`.
@@ -80,5 +75,5 @@ so Google requests go through Cloudflare WARP (`FLIGHTS_PROXY`).
 `src/deals/`: `cli.py` (commands, the scan routine), `scan.py` (queries and
 running them), `explore.py` (cached-price sweep), `google.py` (fli),
 `scoring.py`, `store.py` (SQLite), `dashboard.py` (website data),
-`server.py` (internal API), `notify.py` (Telegram), `feeds.py`, `places.py`
+`server.py` (internal API), `places.py`
 (haul and names), `config.py`.

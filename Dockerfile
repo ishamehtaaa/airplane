@@ -1,5 +1,4 @@
-# Flight-deals watcher. Runs `deals watch`: scan + Telegram alerts on a
-# schedule, forever. Pair with a volume on /app/var (price history db).
+# Flight-deals watcher. Runs `deals watch`: scans on a schedule, forever. Pair with a volume on /app/var (price history db).
 FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
 
 WORKDIR /app
