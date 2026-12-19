@@ -121,7 +121,7 @@ def sweep(cfg: Config, store: Store, token: str, today: date) -> Sweep:
         h = haul(cfg, store, code, place.haul if place else None)
         all_prices = sorted(trips.values())
         typical = Decimal(statistics.median(all_prices))
-        baseline = RouteBaseline(median=typical, min=all_prices[0], points=len(all_prices))
+        baseline = RouteBaseline(median=typical, points=len(all_prices))
         has_typical = len(all_prices) >= cfg.thresholds.min_history_points
         thresholds = thresholds_for(cfg, code)
         nights = cfg.trip_length[h]

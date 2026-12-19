@@ -114,7 +114,7 @@ def _print_fares(cfg: Config, cfg_path: Path, outcome: ScanOutcome, show_all: bo
     """Deals (or with --all, every fare): for trips, the exact dates plus the
     cheapest neighbouring departure when it beats them."""
     with Store.open(cfg, cfg_path) as store:
-        baselines = store.baselines(currency=cfg.general.currency)
+        baselines = store.baselines(cfg.general.currency)
     shown: list[ScanFare] = []
     by_query: dict[int, list[ScanFare]] = {}
     for sf in outcome.fares:

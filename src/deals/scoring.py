@@ -14,7 +14,6 @@ class RouteBaseline:
     """Historical stats for an (origin, dest, trip_length) route from prior scans."""
 
     median: Decimal
-    min: Decimal
     points: int  # number of daily observations (distinct scan days)
 
 
@@ -76,7 +75,7 @@ def baseline_for(cfg: Config, baselines: dict, fare: FareResult, typical: Decima
     it yet, the usual cached price explore compared against."""
     b = baselines.get((fare.origin, fare.dest, fare.trip_length))
     if (b is None or b.points < cfg.thresholds.min_history_points) and typical is not None:
-        return RouteBaseline(median=typical, min=typical, points=cfg.thresholds.min_history_points)
+        return RouteBaseline(median=typical, points=cfg.thresholds.min_history_points)
     return b
 
 

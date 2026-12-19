@@ -196,8 +196,7 @@ class Config(Model):
         return self
 
     def data_dir(self, config_path: Path) -> Path:
-        d = Path(self.general.data_dir)
-        return d if d.is_absolute() else config_path.parent / d
+        return config_path.parent / self.general.data_dir  # an absolute data_dir wins
 
 
 def load_env_file(path: Path) -> None:
@@ -221,9 +220,7 @@ def _read(path: Path | None) -> tuple[dict, Path, Path]:
     path = path or DEFAULT_CONFIG_PATH
     with path.open("rb") as f:
         raw = tomllib.load(f)
-    data_dir = Path(raw.get("general", {}).get("data_dir", "var"))
-    if not data_dir.is_absolute():
-        data_dir = path.parent / data_dir
+    data_dir = path.parent / raw.get("general", {}).get("data_dir", "var")  # as Config.data_dir
     return raw, path, data_dir / "settings.json"
 
 

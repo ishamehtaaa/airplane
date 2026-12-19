@@ -97,7 +97,7 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
     good = store.latest_scan(priced=True)
     scan = good if good is not None else latest_scan
     results = store.results(good["id"]) if good is not None else []
-    baselines = store.baselines(currency=cfg.general.currency)
+    baselines = store.baselines(cfg.general.currency)
     itins = store.itinerary_histories()
     pct = cfg.thresholds.below_median_pct
     cur = cfg.general.currency

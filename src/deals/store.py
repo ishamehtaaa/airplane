@@ -145,10 +145,8 @@ class Store:
         self.conn.commit()
         return scan_id
 
-    def baselines(
-        self, days: int = 90, currency: str | None = None
-    ) -> dict[tuple[str, str, int], RouteBaseline]:
-        """Median/min per (origin, dest, trip_length) over the trailing window.
+    def baselines(self, currency: str, days: int = 90) -> dict[tuple[str, str, int], RouteBaseline]:
+        """Median per (origin, dest, trip_length) over the trailing window.
 
         Prices are first aggregated to one point per calendar day (the MIN seen
         that day), so scan frequency and duplicate re-scans don't skew the
@@ -158,19 +156,17 @@ class Store:
         now = datetime.now()
         cutoff = (now - timedelta(days=days)).isoformat(timespec="seconds")
         lag_day = (now - timedelta(days=BASELINE_LAG_DAYS)).date().isoformat()
-        sql = """
+        rows = self.conn.execute(
+            """
             SELECT r.origin, r.dest, r.trip_length,
                    date(s.started_at) AS scan_day,
                    MIN(r.price_cents) AS day_min_cents
             FROM results r JOIN scans s ON s.id = r.scan_id
-            WHERE s.started_at >= ? AND date(s.started_at) <= ?
-            """
-        params: list = [cutoff, lag_day]
-        if currency is not None:
-            sql += " AND r.currency = ?"
-            params.append(currency)
-        sql += " GROUP BY r.origin, r.dest, r.trip_length, scan_day"
-        rows = self.conn.execute(sql, params).fetchall()
+            WHERE s.started_at >= ? AND date(s.started_at) <= ? AND r.currency = ?
+            GROUP BY r.origin, r.dest, r.trip_length, scan_day
+            """,
+            (cutoff, lag_day, currency),
+        ).fetchall()
 
         by_route: dict[tuple[str, str, int], list[int]] = {}
         for row in rows:
@@ -178,15 +174,10 @@ class Store:
                 (row["origin"], row["dest"], row["trip_length"]), []
             ).append(row["day_min_cents"])
 
-        out: dict[tuple[str, str, int], RouteBaseline] = {}
-        for route, daily_mins in by_route.items():
-            daily_mins.sort()
-            out[route] = RouteBaseline(
-                median=Decimal(statistics.median(daily_mins)) / 100,
-                min=Decimal(daily_mins[0]) / 100,
-                points=len(daily_mins),
-            )
-        return out
+        return {
+            route: RouteBaseline(median=Decimal(statistics.median(daily_mins)) / 100, points=len(daily_mins))
+            for route, daily_mins in by_route.items()
+        }
 
     def latest_scan(self, priced: bool = False) -> sqlite3.Row | None:
         """The most recent scan; with priced, the most recent that found any fare."""
