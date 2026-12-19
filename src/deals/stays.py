@@ -136,13 +136,11 @@ def allowance(cfg: Config, store: Store, now: datetime) -> int:
 
 
 def refresh(cfg: Config, store: Store, key: str, log: Callable[[str], None]) -> None:
-    if not cfg.stays.enabled:
-        return
     now = datetime.now()
     due = plan(cfg, store, now.date())
-    budget = allowance(cfg, store, now)
     if not due:
         return
+    budget = allowance(cfg, store, now)
     if budget <= 0:
         log(f"stays: {len(due)} searches due, none left in today's share of the monthly budget")
         return

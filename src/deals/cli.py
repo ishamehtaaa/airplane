@@ -98,9 +98,9 @@ def scan_once(
 def _refresh_stays(cfg: Config, store: Store, log: Log) -> None:
     """Hotels and rentals for your trips, within the monthly SerpApi budget.
     Never lets a stays problem cost the flight scan its dashboard."""
-    key = os.environ.get("SERPAPI_KEY", "").strip()
     if not cfg.stays.enabled:
         return
+    key = os.environ.get("SERPAPI_KEY", "").strip()
     if not key:
         log("stays: skipped, SERPAPI_KEY is not set")
         return

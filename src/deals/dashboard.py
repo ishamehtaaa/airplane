@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+from . import stays
 from .config import Config, TravelWindow, write_atomic
 from .google import FareResult, flights_link
 from .scoring import rank_key, score_fare
@@ -234,18 +235,17 @@ def _stays(cfg: Config, store: Store, w: TravelWindow, names: dict[str, str]) ->
     if not cfg.stays.enabled:
         return []
     cur = cfg.general.currency
-    nights = max(w.nights, 1)
     out = []
     for code in w.destinations:
-        for kind in ("hotel", "rental"):
+        for kind in stays.KINDS:
             found = store.latest_stays(code, kind, w.depart, w.return_on, cfg.stays.guests)
             if found is None:
                 continue
-            at, stays = found
+            at, saved = found
             items = []
-            for x in stays:
+            for x in saved:
                 night = Decimal(x["night_cents"]) / 100
-                total = Decimal(x["total_cents"]) / 100 if x.get("total_cents") else night * nights
+                total = Decimal(x["total_cents"]) / 100 if x.get("total_cents") else night * w.nights
                 items.append({
                     "name": x["name"],
                     "type": x.get("type"),
