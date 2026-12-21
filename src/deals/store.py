@@ -6,12 +6,23 @@ from __future__ import annotations
 import json
 import sqlite3
 import statistics
+import unicodedata
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Self
 
 from .scoring import RouteBaseline
+
+# Airport sizes, by how many airports one has flights to (see search_airports)
+MAIN_AIRPORT_ROUTES = 15
+SMALL_AIRPORT_ROUTES = 5
+
+
+def _fold(text: str) -> str:
+    """Lowercase without accents, so "curacao" finds "Curaçao"."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)).lower()
+
 
 # Scans from the trailing N calendar days are excluded from baselines so a live
 # sale doesn't fold into its own comparison median.
@@ -56,7 +67,12 @@ CREATE TABLE IF NOT EXISTS airports (
   country TEXT NOT NULL,
   lat REAL NOT NULL,
   lon REAL NOT NULL,
-  tz TEXT NOT NULL
+  tz TEXT NOT NULL,
+  country_name TEXT NOT NULL DEFAULT '',
+  region TEXT NOT NULL DEFAULT '',
+  served INTEGER NOT NULL DEFAULT 0,
+  place TEXT NOT NULL DEFAULT '',
+  search TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS stay_searches (
   id INTEGER PRIMARY KEY,
@@ -246,36 +262,79 @@ class Store:
             "SELECT * FROM airports WHERE iata = ?", (iata,)
         ).fetchone()
 
-    def search_airports(self, q: str, limit: int = 12) -> list[sqlite3.Row]:
-        """Airports matching a code, city or name, exact codes first."""
+    def search_airports(self, q: str, limit: int = 12) -> list[dict]:
+        """Airports with airline service matching a code, city, name, region,
+        country or other name ("curacao", "hawaii", "oahu"), accents ignored:
+        whole-word matches first, then the busiest.
+        Each says how big it is next to the others found: "main" for the
+        busiest, "big" for any near it, "small" for ones with few routes."""
         self._seed_airports()
         q = q.strip()
-        like = f"%{q}%"
-        return self.conn.execute(
-            "SELECT iata, name, city, country FROM airports"
-            " WHERE iata = ? COLLATE NOCASE OR city LIKE ? OR name LIKE ?"
-            " ORDER BY iata = ? COLLATE NOCASE DESC, city LIKE ? DESC, name LIKE '%International%' DESC, city"
+        rows = self.conn.execute(
+            "SELECT iata, name, city, country_name AS country, region, served, place,"
+            " iata = ? COLLATE NOCASE OR search LIKE ? AS whole FROM airports"
+            " WHERE iata = ? COLLATE NOCASE OR (served != 0 AND search LIKE ?)"
+            " ORDER BY iata = ? COLLATE NOCASE DESC, whole DESC, served DESC, city"
             " LIMIT ?",
-            (q, like, like, q, f"{q}%", limit),
+            (q, f"% {_fold(q)} %", q, f"% {_fold(q)}%", q, limit),
         ).fetchall()
+        found = [dict(r) for r in rows]
+        # sizes compare the airports the search really meant: whole-word
+        # matches when there are any ("bali" is Denpasar, not Kraków's Balice)
+        best = [a for a in found if a["whole"]] or found
+        top = max((a["served"] for a in best), default=0)
+        compared = {a["iata"] for a in best}
+        for a in found:
+            n = a["served"]
+            del a["whole"]
+            a["size"] = (
+                None if n < 0 or a["iata"] not in compared  # no route counts, or a by-the-way match
+                else "main" if n == top and n >= MAIN_AIRPORT_ROUTES
+                else "big" if n >= top / 2 and n >= MAIN_AIRPORT_ROUTES
+                else "small" if n < SMALL_AIRPORT_ROUTES
+                else None
+            )
+        return found
 
     def _seed_airports(self) -> None:
-        """Idempotent bulk seed from the bundled airportsdata package (no
-        network). Lazy — run on first airport lookup — so opening the store
-        for scans/history never pays for parsing ~7,900 entries."""
+        """Idempotent bulk seed from the bundled airportsdata package plus
+        airport_info.json (country names, routes per airport; see
+        scripts/airport_info.py). No network. Lazy — run on first airport
+        lookup — so opening the store for scans/history never pays for it."""
         if self._airports_checked:
             return
         self._airports_checked = True
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(airports)")}
+        if "search" not in cols:  # seeded before Dec 2026's country search
+            self.conn.execute("DROP TABLE airports")
+            self.conn.executescript(SCHEMA)
         if self.conn.execute("SELECT 1 FROM airports LIMIT 1").fetchone():
             return
         import airportsdata
 
+        info = json.loads((Path(__file__).parent / "airport_info.json").read_text(encoding="utf-8"))
+        countries, served, aka = info["countries"], info["served"], info["aka"]
+        airports = list(airportsdata.load("IATA").values())
+        # an island or small country with one airport goes by the country's
+        # name ("Curaçao", not "Willemstad")
+        per_country: dict[str, int] = {}
+        for a in airports:
+            if served.get(a["iata"]):
+                per_country[a["country"]] = per_country.get(a["country"], 0) + 1
+
+        def row(a: dict) -> tuple:
+            country = countries.get(a["country"], a["country"])
+            only = per_country.get(a["country"]) == 1 and served.get(a["iata"])
+            place = country if only else a["city"] or a["name"]
+            # words start after a space, so "oahu" doesn't find "Coahuila"
+            words = [a["iata"], a["city"], a["name"], a["subd"], country, aka.get(a["iata"], "")]
+            search = " " + _fold(" ".join(words)).replace(",", " ").replace("-", " ").replace("(", " ").replace(")", " ") + " "
+            return (a["iata"], a["name"], a["city"], a["country"], a["lat"], a["lon"], a["tz"],
+                    country, a["subd"], served.get(a["iata"], 0), place, search)
+
         self.conn.executemany(
-            "INSERT OR IGNORE INTO airports (iata, name, city, country, lat, lon, tz)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [
-                (a["iata"], a["name"], a["city"], a["country"], a["lat"], a["lon"], a["tz"])
-                for a in airportsdata.load("IATA").values()
-            ],
+            "INSERT OR IGNORE INTO airports (iata, name, city, country, lat, lon, tz,"
+            " country_name, region, served, place, search) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [row(a) for a in airports],
         )
         self.conn.commit()

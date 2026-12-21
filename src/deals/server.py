@@ -34,7 +34,7 @@ def _settings_payload(cfg: Config, cfg_path: Path) -> dict:
         rows = {p.code: store.airport(p.code) for p in curated}
         month = datetime.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         stays_used = store.stay_searches_since(month)
-    airports = {code: None if r is None else f"{r['name']}, {r['country']}" for code, r in rows.items()}
+    airports = {code: None if r is None else f"{r['name']}, {r['country_name'] or r['country']}" for code, r in rows.items()}
     return {"settings": editable_settings(cfg), "hauls": hauls, "airports": airports,
             "origin": cfg.general.origins[0], "currency": cfg.general.currency,
             "stays_used": stays_used, "stays_key": bool(os.environ.get("SERPAPI_KEY", "").strip())}
