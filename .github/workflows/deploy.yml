@@ -32,5 +32,5 @@ jobs:
           command_timeout: 25m
           script: |
             set -eu
-            git -C ~/deploy pull --ff-only
+            flock ~/deploy/.deploy.lock git -C ~/deploy pull --ff-only
             ~/deploy/deploy.sh
