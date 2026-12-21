@@ -64,7 +64,7 @@ With `--serve 8080` it serves, on the internal Docker network only:
 `GET /data.json`, `GET|PUT /settings`, `GET /airports?q=`.
 
 Pushes to `main` deploy via the GitHub Actions **deploy** workflow (SSH to
-the VM, pull, rebuild `flight-deals` from the `deploy` repo's Compose file).
+the VM and run the `deploy` repo's `deploy.sh`, which rebuilds `flight-deals`).
 Price history lives in the `deals_data` volume. Google throttles the VM's IP,
 so Google requests go through Cloudflare WARP (`FLIGHTS_PROXY`).
 
