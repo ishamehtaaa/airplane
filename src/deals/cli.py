@@ -13,12 +13,11 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from . import explore, stays
+from . import prices, stays
 from .config import DEFAULT_CONFIG_PATH, Config, load_config, load_env_file
 from .dashboard import fmt_price, write_dashboard
 from .google import Google, flights_link
-from .scan import ScanFare, ScanOutcome, explore_queries, run_scan, surprise_queries, trip_queries
-from .scoring import rank_key, score_fare, score_surprise
+from .scan import ScanFare, ScanOutcome, run_scan, trip_queries
 from .store import Store
 
 app = typer.Typer(help="Personal flight-deals scanner tuned to your schedule.", no_args_is_help=True)
@@ -38,36 +37,17 @@ def _load(config_path: Optional[Path]) -> tuple[Config, Path]:
 
 def scan_once(
     cfg: Config, cfg_path: Path, origins: list[str], log: Log, *,
-    use_explore: bool = True, dry_run: bool = False, verbose: bool = False,
+    dry_run: bool = False, verbose: bool = False,
 ) -> ScanOutcome | None:
-    """Price your trips, plus whatever explore finds; record it and rebuild the
-    dashboard data."""
+    """Price your trips, record it, look up what's due on SerpApi (usual prices,
+    deals elsewhere, stays) and rebuild the dashboard data."""
     today = date.today()
-    surprises: list[explore.Surprise] = []
     with Store.open(cfg, cfg_path) as store:
         plan = trip_queries(cfg, store, origins, today)
         log(f"trips: {len(plan)} queries from {'/'.join(origins)}")
-        if use_explore:
-            token = os.environ.get("TRAVELPAYOUTS_TOKEN", "").strip()
-            if not token:
-                log("explore: skipped, TRAVELPAYOUTS_TOKEN is not set")
-            else:
-                try:
-                    sw = explore.sweep(cfg, store, token, today)
-                except explore.ExploreAuthError as e:
-                    log(f"explore: {e}")
-                else:
-                    finds = sw.finds[: explore.CONFIRM]
-                    log(f"explore: cached prices to {sw.routes} places ({sw.calls} calls, {sw.errors} failed); "
-                        f"{len(sw.finds)} look cheap, confirming {len(finds)} on Google")
-                    surprises = sw.surprises
-                    log(f"explore: {len(surprises)} places you didn't pick look cheap on your trips' dates")
-                    plan += surprise_queries(cfg, store, surprises)
-                    plan += explore_queries(cfg, store, finds, today)
         if dry_run or verbose:
             for q in plan:
-                extra = f" · usual ~{q.typical:.0f}" if q.typical else ""
-                log(f"  {q.label} · departing {q.start:%b %d}–{q.end:%b %d}{extra}")
+                log(f"  {q.label} · departing {q.start:%b %d}–{q.end:%b %d}")
         if dry_run:
             return None
         outcome = None
@@ -85,9 +65,7 @@ def scan_once(
             store.record_scan(outcome, started, finished,
                               lambda f: flights_link(f.origin, f.dest, f.depart_date, f.return_date,
                                                      f.currency, cfg.general.country))
-            explore.note_duds(cfg, store, surprises, [sf.fare for sf in outcome.fares if sf.query.found_by],
-                              {f"{q.near}/{q.dest}" for q, _ in outcome.failures if q.found_by}, today)
-        _refresh_stays(cfg, store, log)
+        _refresh_serpapi(cfg, store, log)
         write_dashboard(cfg, store, cfg.data_dir(cfg_path))
 
     if outcome is not None:
@@ -101,14 +79,18 @@ def scan_once(
     return outcome
 
 
-def _refresh_stays(cfg: Config, store: Store, log: Log) -> None:
-    """Hotels and rentals for your trips, within the monthly SerpApi budget.
-    Never lets a stays problem cost the flight scan its dashboard."""
-    if not cfg.stays.enabled:
-        return
+def _refresh_serpapi(cfg: Config, store: Store, log: Log) -> None:
+    """Usual prices, then hotels and rentals, within the monthly SerpApi budget.
+    Never lets a problem here cost the flight scan its dashboard."""
     key = os.environ.get("SERPAPI_KEY", "").strip()
     if not key:
-        log("stays: skipped, SERPAPI_KEY is not set")
+        log("usual prices, deals and stays: skipped, SERPAPI_KEY is not set")
+        return
+    try:
+        prices.refresh(cfg, store, key, log)
+    except Exception as e:
+        log(f"prices: crashed: {type(e).__name__}")
+    if not cfg.stays.enabled:
         return
     try:
         stays.refresh(cfg, store, key, log)
@@ -119,8 +101,6 @@ def _refresh_stays(cfg: Config, store: Store, log: Log) -> None:
 def _print_fares(cfg: Config, cfg_path: Path, outcome: ScanOutcome, show_all: bool) -> None:
     """Deals (or with --all, every fare): for trips, the exact dates plus the
     cheapest neighbouring departure when it beats them."""
-    with Store.open(cfg, cfg_path) as store:
-        baselines = store.baselines(cfg.general.currency)
     shown: list[ScanFare] = []
     by_query: dict[int, list[ScanFare]] = {}
     for sf in outcome.fares:
@@ -132,26 +112,24 @@ def _print_fares(cfg: Config, cfg_path: Path, outcome: ScanOutcome, show_all: bo
         if best is not exact and (exact is None or best.fare.price < exact.fare.price):
             shown.append(best)
 
+    windows = {w.name: w for w in cfg.travel_windows}
     rows = []
-    for sf in shown:
-        if sf.query.found_by:
-            s = score_surprise(cfg, sf.fare, sf.query.typical)
-        else:
-            s = score_fare(cfg, baselines, sf.fare, sf.query.haul, sf.query.typical)
-        deal = s.is_deal(cfg.thresholds.below_median_pct)
-        if deal or show_all:
-            rows.append((rank_key(s, cfg.thresholds.below_median_pct), sf, s, deal))
+    with Store.open(cfg, cfg_path) as store:
+        for sf in shown:
+            w = windows[sf.query.window]
+            usual = prices.middle(prices.usual_range(cfg, store, sf.fare.dest, w.depart, w.return_on))
+            under, deal = prices.pct_under(sf.fare.price, usual), prices.is_deal(sf.fare.price, usual)
+            if deal or show_all:
+                rows.append((-(under if under is not None else -999), sf, under, deal))
     rows.sort(key=lambda r: r[0])
 
     table = Table(title=f"{sum(r[3] for r in rows)} deals" + (" (all fares)" if show_all else ""))
     for col in ("Place", "Route", "Dates", "Price", "vs usual", ""):
         table.add_column(col, justify="right" if col in ("Price", "vs usual") else "left")
-    for _, sf, s, deal in rows:
+    for _, sf, under, deal in rows:
         f, q = sf.fare, sf.query
-        vs = "–" if s.history_pct is None else f"{abs(s.history_pct):.0f}% {'below' if s.history_pct >= 0 else 'above'}"
-        what = q.window or q.what
-        if sf.is_flex:
-            what = f"{(f.depart_date - q.target).days:+d}d vs {q.window}"
+        vs = "–" if under is None else f"{abs(under):.0f}% {'below' if under >= 0 else 'above'}"
+        what = f"{(f.depart_date - q.target).days:+d}d vs {q.window}" if sf.is_flex else q.window
         table.add_row(q.dest_name, f"{f.origin}→{f.dest}",
                       f"{f.depart_date:%a %b %d} → {f.return_date:%a %b %d} ({f.trip_length}d)\n[dim]{what}[/]",
                       fmt_price(f.price, f.currency), vs, "[bold green]DEAL[/]" if deal else "")
@@ -162,16 +140,14 @@ def _print_fares(cfg: Config, cfg_path: Path, outcome: ScanOutcome, show_all: bo
 def scan(
     config_path: Optional[Path] = CONFIG_OPT,
     origin: Optional[list[str]] = typer.Option(None, "--origin", help="Fly from these instead (e.g. --origin YVR --origin YXX)"),
-    no_explore: bool = typer.Option(False, "--no-explore", help="Only price your trips"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be priced; no Google queries"),
     show_all: bool = typer.Option(False, "--all", help="Show every fare, not just deals"),
 ) -> None:
-    """Price your trips and explore for cheap fares elsewhere."""
+    """Price your trips and look up deals elsewhere."""
     cfg, cfg_path = _load(config_path)
     origins = [o.upper() for o in origin] if origin else cfg.general.origins
     log = lambda m: console.print(m, markup=False, highlight=False)  # noqa: E731
-    outcome = scan_once(cfg, cfg_path, origins, log, use_explore=not no_explore,
-                        dry_run=dry_run, verbose=True)
+    outcome = scan_once(cfg, cfg_path, origins, log, dry_run=dry_run, verbose=True)
     if outcome is not None:
         _print_fares(cfg, cfg_path, outcome, show_all)
 

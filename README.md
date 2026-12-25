@@ -4,62 +4,49 @@ Watches Google Flights prices from Vancouver for a few things:
 
 1. **Your trips**: each trip (dates plus the places you'd go) is priced on its
    exact dates and a few days either side, every scan.
-2. **Explore**: everything else. Each scan pulls cached prices from YVR to
-   *anywhere*, and to each of your places, for every month Google prices, from the free
-   [Travelpayouts](https://www.travelpayouts.com) (Aviasales) Data API. Fares well under a
-   route's usual price, or under your price limit for your own places, are
-   confirmed on Google Flights (at most 10 queries) before they are shown.
-   This catches the cheap week in Lisbon you'd never have thought to search.
+2. **Deals elsewhere**: Google's own list of cheap flights from Vancouver to
+   anywhere, on each trip's dates (places you didn't pick for it) and on any
+   dates, via [SerpApi](https://serpapi.com/google-flights-deals-api).
 
-3. **Surprises**: for each trip, places you *didn't* pick that are unusually
-   cheap on its dates. Explore saves the cached price to everywhere it sees,
-   every day, for each trip's dates; a place at least `below_median_pct` under
-   its usual price, or under what those same dates have been going for lately
-   (a sudden drop, once 5 days are saved), is confirmed on Google (5 per trip,
-   15 per scan) and shown on the trip.
-
-4. **Stays**: hotels and vacation rentals for each trip's places, on the
+3. **Stays**: hotels and vacation rentals for each trip's places, on the
    trip's own dates, from Google Hotels via [SerpApi](https://serpapi.com/google-hotels-api)
-   (cheapest first, rated 4+). The free plan is 250 searches a month, so they
-   are rationed: a place is searched again only every few days, and the
-   monthly budget is spread evenly over the month (`stays` in settings).
+   (cheapest first, rated 4+).
 
-Prices go into SQLite (`var/deals.db`), so each route learns its own usual
-price over time.
+SerpApi's free plan is 250 searches a month, shared by usual prices, deals and
+stays: each is repeated only every few days, and the monthly budget is spread
+over the month (`stays` in settings). Everything goes into SQLite
+(`var/deals.db`).
 
 The website (`/flights`, also `deals.ishamehta.ca`) shows the results. This
 repo writes `var/dashboard.json` for it and serves a small internal API;
-your places, trips and price limits are edited on the website at
+your places and trips are edited on the website at
 `/flights/settings` and stored in `var/settings.json`.
 
 ## Usage
 
 ```bash
-uv run deals scan              # price trips + explore, print deals, update dashboard data
-uv run deals scan --dry-run    # show what would be priced (explore still reads cached prices)
-uv run deals scan --no-explore # trips only
+uv run deals scan              # price trips, print deals, update dashboard data
+uv run deals scan --dry-run    # show what would be priced
 uv run deals scan --all        # every fare, not just deals
 uv run deals scan --origin YVR --origin YXX
 uv run deals dashboard         # rebuild var/dashboard.json from stored scans
 uv run deals watch --serve 8080   # what the server runs
 ```
 
-`config.toml` holds scanner settings: currency, origins, how many nights
-you'd stay per haul (short/medium/long by distance), and scan pacing.
+`config.toml` holds scanner settings: currency, origins, haul distances and scan
+pacing.
 
-Secrets go in `.env` (see `.env.example`): `TRAVELPAYOUTS_TOKEN` (explore is skipped without it),
-`SERPAPI_KEY` (stays are skipped without it),
+Secrets go in `.env` (see `.env.example`): `SERPAPI_KEY` (without it: prices
+only, no deals or stays),
 and on the server `FLIGHTS_PROXY`.
 
 ## What counts as a deal
 
-A fare is a deal when it is under your price limit for its haul (unless its
-history shows that's not cheap for the route), or at least `below_median_pct`
-under the route's usual price. "Usual" is the median of past Google
-prices once a route has been seen on 5 days, and before that, for explore
-fares, the median cached price explore saw. Price limits only apply to your
-own places, so a C$300 Calgary flight isn't a deal just because it's under
-the short-haul limit.
+A fare at least 20% under Google's typical price, the same line Google draws
+for its own "% less than usual" badge. For your trips the typical price is the
+middle of the range Google gives for that place on the trip's dates (looked up
+weekly); for deals elsewhere it's the average Google lists. When Google has no
+typical price, the fare is shown without a verdict. See `prices.py`.
 
 ## Server
 
@@ -79,15 +66,14 @@ so Google requests go through Cloudflare WARP (`FLIGHTS_PROXY`).
 
 - `fli` uses Google's private API; if Google changes it, scans break until
   the library catches up. Only `google.py` imports it.
-- Cached explore prices are a few days old and coverage is thinner for
-  remote places; that's why every find is confirmed on Google first.
+- Deals elsewhere can be a few days old; check the price before getting excited.
 - Fares are round trip for one adult, priced in CAD. Check stops and arrival
   dates before booking.
 
 ## Layout
 
 `src/deals/`: `cli.py` (commands, the scan routine), `scan.py` (queries and
-running them), `explore.py` (cached-price sweep), `google.py` (fli),
-`scoring.py`, `store.py` (SQLite), `dashboard.py` (website data),
+running them), `google.py` (fli), `prices.py` (usual prices and deals),
+`store.py` (SQLite), `dashboard.py` (website data),
 `stays.py` (hotels and rentals), `server.py` (internal API), `places.py`
 (haul and names), `config.py`.

@@ -127,8 +127,8 @@ def allowance(cfg: Config, store: Store, now: datetime) -> int:
     """Searches this scan may spend: what's left of today's even share of the
     monthly budget, and never past the month's total."""
     start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    used_month = store.stay_searches_since(start_of_day.replace(day=1))
-    used_today = store.stay_searches_since(start_of_day)
+    used_month = store.searches_since(start_of_day.replace(day=1))
+    used_today = store.searches_since(start_of_day)
     days_left = calendar.monthrange(now.year, now.month)[1] - now.day + 1  # today included
     # what was left this morning, shared evenly over the rest of the month
     share = -(-(cfg.stays.monthly_searches - used_month + used_today) // days_left)  # ceil

@@ -1,7 +1,7 @@
 """Internal-network API for the website (never exposed publicly):
 
 GET /data.json          the dashboard data
-GET /settings           your places, trips and limits (+ resolved hauls)
+GET /settings           your places and trips (+ resolved hauls)
 PUT /settings           validate and save them, rebuild data.json, scan soon
 GET /airports?q=lisbon  airport lookup for adding places
 
@@ -33,7 +33,7 @@ def _settings_payload(cfg: Config, cfg_path: Path) -> dict:
         hauls = {p.code: places.haul(cfg, store, p.code, p.haul) for p in curated}
         rows = {p.code: store.airport(p.code) for p in curated}
         month = datetime.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        stays_used = store.stay_searches_since(month)
+        stays_used = store.searches_since(month)
     airports = {code: None if r is None else f"{r['name']}, {r['country_name'] or r['country']}" for code, r in rows.items()}
     return {"settings": editable_settings(cfg), "hauls": hauls, "airports": airports,
             "origin": cfg.general.origins[0], "currency": cfg.general.currency,

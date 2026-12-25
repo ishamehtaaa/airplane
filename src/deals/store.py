@@ -1,18 +1,15 @@
-"""SQLite persistence: every scan's results, so scoring and the dashboard
-can compare against history."""
+"""SQLite persistence: every scan's results, so the dashboard can
+show how prices moved, plus the SerpApi searches (stays, usual prices)."""
 
 from __future__ import annotations
 
 import json
 import sqlite3
-import statistics
 import unicodedata
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Self
-
-from .scoring import RouteBaseline
 
 # Airport sizes, by how many airports one has flights to (see search_airports)
 MAIN_AIRPORT_ROUTES = 15
@@ -23,10 +20,6 @@ def _fold(text: str) -> str:
     """Lowercase without accents, so "curacao" finds "Curaçao"."""
     return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)).lower()
 
-
-# Scans from the trailing N calendar days are excluded from baselines so a live
-# sale doesn't fold into its own comparison median.
-BASELINE_LAG_DAYS = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scans (
@@ -55,23 +48,10 @@ CREATE TABLE IF NOT EXISTS results (
   stops INTEGER,
   airline TEXT,
   deep_link TEXT,
-  raw_json TEXT,
-  typical_cents INTEGER,
-  found_by TEXT
+  raw_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_results_route ON results(origin, dest, trip_length);
 CREATE INDEX IF NOT EXISTS idx_results_scan ON results(scan_id);
-CREATE TABLE IF NOT EXISTS trip_prices (
-  day TEXT NOT NULL,
-  origin TEXT NOT NULL,
-  dest TEXT NOT NULL,
-  depart_date TEXT NOT NULL,
-  return_date TEXT NOT NULL,
-  currency TEXT NOT NULL,
-  cents INTEGER NOT NULL,
-  dud INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (day, origin, dest, depart_date, return_date, currency)
-);
 CREATE TABLE IF NOT EXISTS airports (
   iata TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -98,6 +78,18 @@ CREATE TABLE IF NOT EXISTS stay_searches (
   stays_json TEXT,
   error TEXT
 );
+CREATE TABLE IF NOT EXISTS price_searches (
+  id INTEGER PRIMARY KEY,
+  searched_at TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  dest TEXT NOT NULL,
+  depart_date TEXT NOT NULL,
+  return_date TEXT NOT NULL,
+  currency TEXT NOT NULL,
+  data_json TEXT,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_price_searches ON price_searches(kind, dest, depart_date, return_date);
 CREATE INDEX IF NOT EXISTS idx_stay_searches_trip ON stay_searches(dest, kind, check_in, check_out, guests);
 PRAGMA user_version = 3;
 """
@@ -118,17 +110,7 @@ class Store:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=30000")
         self.conn.executescript(SCHEMA)
-        self._migrate()
         self._airports_checked = False
-
-    def _migrate(self) -> None:
-        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(results)")}
-        if "typical_cents" not in cols:  # added Dec 2026 for explore fares
-            self.conn.execute("ALTER TABLE results ADD COLUMN typical_cents INTEGER")
-            self.conn.commit()
-        if "found_by" not in cols:  # added Dec 2026 for surprises
-            self.conn.execute("ALTER TABLE results ADD COLUMN found_by TEXT")
-            self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()
@@ -160,15 +142,13 @@ class Store:
         scan_id = cur.lastrowid
         self.conn.executemany(
             "INSERT INTO results (scan_id, origin, dest, dest_name, haul, depart_date,"
-            " return_date, trip_length, price_cents, currency, deep_link, typical_cents, found_by)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " return_date, trip_length, price_cents, currency, deep_link)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     scan_id, f.origin, f.dest, sf.query.dest_name, sf.query.haul,
                     f.depart_date.isoformat(), f.return_date.isoformat(), f.trip_length,
                     cents(f.price), f.currency, link_for(f),
-                    None if sf.query.typical is None else cents(sf.query.typical),
-                    sf.query.found_by,
                 )
                 for sf in outcome.fares
                 for f in [sf.fare]
@@ -176,42 +156,6 @@ class Store:
         )
         self.conn.commit()
         return scan_id
-
-    def baselines(self, currency: str, days: int = 90) -> dict[tuple[str, str, int], RouteBaseline]:
-        """Median per (origin, dest, trip_length) over the trailing window.
-
-        Prices are first aggregated to one point per calendar day (the MIN seen
-        that day), so scan frequency and duplicate re-scans don't skew the
-        median. The trailing BASELINE_LAG_DAYS calendar days are excluded so a
-        live sale doesn't erase itself from the comparison. Surprises are left
-        out: they're only priced when cheap, which would drag "usual" down.
-        """
-        now = datetime.now()
-        cutoff = (now - timedelta(days=days)).isoformat(timespec="seconds")
-        lag_day = (now - timedelta(days=BASELINE_LAG_DAYS)).date().isoformat()
-        rows = self.conn.execute(
-            """
-            SELECT r.origin, r.dest, r.trip_length,
-                   date(s.started_at) AS scan_day,
-                   MIN(r.price_cents) AS day_min_cents
-            FROM results r JOIN scans s ON s.id = r.scan_id
-            WHERE s.started_at >= ? AND date(s.started_at) <= ? AND r.currency = ?
-              AND r.found_by IS NULL
-            GROUP BY r.origin, r.dest, r.trip_length, scan_day
-            """,
-            (cutoff, lag_day, currency),
-        ).fetchall()
-
-        by_route: dict[tuple[str, str, int], list[int]] = {}
-        for row in rows:
-            by_route.setdefault(
-                (row["origin"], row["dest"], row["trip_length"]), []
-            ).append(row["day_min_cents"])
-
-        return {
-            route: RouteBaseline(median=Decimal(statistics.median(daily_mins)) / 100, points=len(daily_mins))
-            for route, daily_mins in by_route.items()
-        }
 
     def latest_scan(self, priced: bool = False) -> sqlite3.Row | None:
         """The most recent scan; with priced, the most recent that found any fare."""
@@ -246,48 +190,6 @@ class Store:
             out.setdefault(key, []).append((row["started_at"], row["cents"]))
         return out
 
-    # -- trip_prices: per day, the cheapest cached price to every place on each
-    #    trip's dates, picked or not (explore); how surprises know a drop --
-
-    def record_trip_prices(self, day: date, origin: str, depart: date, ret: date, currency: str,
-                           prices: dict[str, Decimal]) -> None:
-        """Keeps the lowest seen that day."""
-        self.conn.executemany(
-            "INSERT INTO trip_prices (day, origin, dest, depart_date, return_date, currency, cents)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET cents = MIN(cents, excluded.cents)",
-            [(day.isoformat(), origin, dest, depart.isoformat(), ret.isoformat(), currency, cents(p))
-             for dest, p in prices.items()],
-        )
-        self.conn.commit()
-
-    def trip_price_history(self, day: date, origin: str, depart: date, ret: date, currency: str,
-                           days: int = 30) -> dict[str, list[Decimal]]:
-        """dest -> its price on each of the days before `day` that had one."""
-        out: dict[str, list[Decimal]] = {}
-        for r in self.conn.execute(
-            "SELECT dest, cents FROM trip_prices WHERE origin = ? AND depart_date = ? AND return_date = ?"
-            " AND currency = ? AND day < ? AND day >= ?",
-            (origin, depart.isoformat(), ret.isoformat(), currency, day.isoformat(),
-             (day - timedelta(days=days)).isoformat()),
-        ):
-            out.setdefault(r["dest"], []).append(Decimal(r["cents"]) / 100)
-        return out
-
-    def trip_duds(self, day: date, origin: str, depart: date, ret: date) -> set[str]:
-        """Places Google already said no to that day, for these dates."""
-        return {r["dest"] for r in self.conn.execute(
-            "SELECT dest FROM trip_prices WHERE day = ? AND origin = ? AND depart_date = ? AND return_date = ? AND dud",
-            (day.isoformat(), origin, depart.isoformat(), ret.isoformat()),
-        )}
-
-    def mark_trip_dud(self, day: date, origin: str, dest: str, depart: date, ret: date) -> None:
-        self.conn.execute(
-            "UPDATE trip_prices SET dud = 1 WHERE day = ? AND origin = ? AND dest = ? AND depart_date = ?"
-            " AND return_date = ?",
-            (day.isoformat(), origin, dest, depart.isoformat(), ret.isoformat()),
-        )
-        self.conn.commit()
-
     # -- stays: one row per SerpApi search (failed ones too: they're budget) --
 
     def record_stay_search(self, s, guests: int, currency: str, stays: list[dict] | None, error: str | None) -> None:
@@ -300,9 +202,12 @@ class Store:
         )
         self.conn.commit()
 
-    def stay_searches_since(self, since: datetime) -> int:
+    def searches_since(self, since: datetime) -> int:
+        """Every SerpApi search: stays and flight prices share one budget."""
+        at = since.isoformat(timespec="seconds")
         return self.conn.execute(
-            "SELECT COUNT(*) FROM stay_searches WHERE searched_at >= ?", (since.isoformat(timespec="seconds"),)
+            "SELECT (SELECT COUNT(*) FROM stay_searches WHERE searched_at >= ?)"
+            " + (SELECT COUNT(*) FROM price_searches WHERE searched_at >= ?)", (at, at)
         ).fetchone()[0]
 
     def latest_stays(self, dest: str, kind: str, check_in: date, check_out: date, guests: int) -> tuple[str, list[dict]] | None:
@@ -313,6 +218,33 @@ class Store:
             (dest, kind, check_in.isoformat(), check_out.isoformat(), guests),
         ).fetchone()
         return None if row is None else (row["searched_at"], json.loads(row["stays_json"]))
+
+    # -- price_searches: what Google says flights usually cost (prices.py) --
+
+    def record_price_search(self, kind: str, dest: str, depart: str, ret: str, currency: str,
+                            data: str | None, error: str | None) -> None:
+        self.conn.execute(
+            "INSERT INTO price_searches (searched_at, kind, dest, depart_date, return_date, currency, data_json, error)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (datetime.now().isoformat(timespec="seconds"), kind, dest, depart, ret, currency, data, error),
+        )
+        self.conn.commit()
+
+    def price_search_times(self, kind: str, dest: str, depart: str, ret: str, currency: str) -> tuple[str | None, str | None]:
+        """When this was last answered, and last tried at all."""
+        return tuple(self.conn.execute(
+            "SELECT MAX(CASE WHEN data_json IS NOT NULL THEN searched_at END), MAX(searched_at) FROM price_searches"
+            " WHERE kind = ? AND dest = ? AND depart_date = ? AND return_date = ? AND currency = ?",
+            (kind, dest, depart, ret, currency),
+        ).fetchone())
+
+    def latest_price_search(self, kind: str, dest: str, depart: str, ret: str, currency: str) -> dict | list | None:
+        row = self.conn.execute(
+            "SELECT data_json FROM price_searches WHERE kind = ? AND dest = ? AND depart_date = ? AND return_date = ?"
+            " AND currency = ? AND data_json IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (kind, dest, depart, ret, currency),
+        ).fetchone()
+        return None if row is None else json.loads(row["data_json"])
 
     # -- airports: IATA coordinates for distance-derived haul (see places.py) ---
 

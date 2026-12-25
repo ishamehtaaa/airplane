@@ -1,5 +1,5 @@
 """Settings: config.toml (scanner settings, in git) plus <data_dir>/settings.json
-(your places, trips and limits, edited on the website's /flights/settings)."""
+(your places and trips, edited on the website's /flights/settings)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 HAUL_CLASSES = ("short", "medium", "long")
 # Sections that live in settings.json rather than config.toml:
-EDITABLE = ("destinations", "travel_windows", "thresholds", "dashboard", "stays")
+EDITABLE = ("destinations", "travel_windows", "dashboard", "stays")
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config.toml"
 
 
@@ -43,7 +43,7 @@ def _hauls_only(v: dict) -> dict:
 class GeneralCfg(Model):
     currency: str = "CAD"
     country: str = "CA"
-    origins: list[str] = ["YVR"]  # the first one decides hauls and is used for explore
+    origins: list[str] = ["YVR"]  # the first one decides hauls and is where deals are looked up from
     horizon_days: int = Field(default=330, ge=14, le=330)
     lead_days: int = Field(default=7, ge=0, le=60)
     data_dir: str = "var"
@@ -101,17 +101,6 @@ class DestinationsCfg(Model):
         return self
 
 
-class ThresholdsCfg(Model):
-    max_price: dict[str, float] = {}  # per haul
-    below_median_pct: float = Field(default=25, ge=1, le=90)
-    min_history_points: int = Field(default=5, ge=2)  # scan days before the median counts
-    # With enough history, a fare under max_price is only a deal if it isn't
-    # above the route's usual price.
-    abs_requires_history_ok: bool = True
-
-    _h = field_validator("max_price")(_hauls_only)
-
-
 class DashboardCfg(Model):
     """Limits for the website's flights page."""
 
@@ -128,7 +117,8 @@ class DashboardCfg(Model):
 
 
 class StaysCfg(Model):
-    """Hotels and vacation rentals for your trips (SerpApi Google Hotels)."""
+    """Hotels and vacation rentals for your trips (SerpApi Google Hotels).
+    The monthly limit covers flight price searches too (prices.py)."""
 
     enabled: bool = True
     guests: int = Field(default=2, ge=1, le=6)
@@ -166,21 +156,12 @@ class TravelWindow(Model):
 
 class Config(Model):
     general: GeneralCfg = GeneralCfg()
-    trip_length: dict[str, Range]  # nights per haul, for fares found by explore
     hauls: HaulsCfg = HaulsCfg()
     scan: ScanCfg = ScanCfg()
     destinations: DestinationsCfg = DestinationsCfg()
     travel_windows: list[TravelWindow] = []
-    thresholds: ThresholdsCfg = ThresholdsCfg()
     dashboard: DashboardCfg = DashboardCfg()
     stays: StaysCfg = StaysCfg()
-
-    @field_validator("trip_length")
-    @classmethod
-    def _all_hauls(cls, v: dict[str, Range]) -> dict[str, Range]:
-        if set(v) != set(HAUL_CLASSES):
-            raise ValueError(f"trip_length needs exactly {HAUL_CLASSES}")
-        return v
 
     @model_validator(mode="after")
     def _windows(self) -> "Config":

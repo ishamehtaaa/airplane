@@ -1,6 +1,6 @@
 """Dashboard data (var/dashboard.json) built from the latest stored scan.
 
-All the judgement lives here (status per trip, deal reasons, flex
+All the judgement lives here (status per trip, deals, flex
 alternatives, price movement); the website's flights page only draws it.
 Everything is structured data, no sentences: the page decides the wording.
 It sends only what the page reads (the website's src/server/flights.ts)."""
@@ -13,15 +13,14 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from . import stays
+from . import prices, stays
 from .config import Config, TravelWindow, write_atomic
 from .google import FareResult, flights_link
-from .scoring import rank_key, score_fare, score_surprise
 from .store import Store
 
 SCHEMA = 3
 DASHBOARD_FILE = "dashboard.json"  # in the data dir; served as /data.json
-OTHER_MAX = 100  # most fares outside any trip to list
+SURPRISES_MAX = 6  # most places you didn't pick to list on a trip
 CURRENCY_PREFIX = {"CAD": "C$", "USD": "US$", "EUR": "€", "GBP": "£"}
 
 
@@ -45,11 +44,11 @@ def _iso(ts: str) -> str:
     return datetime.fromisoformat(ts).astimezone().isoformat()
 
 
-def _match_window(cfg: Config, fare: FareResult, any_place: bool = False) -> tuple[TravelWindow, int] | None:
+def _match_window(cfg: Config, fare: FareResult) -> tuple[TravelWindow, int] | None:
     """The travel window a stored fare belongs to, and its departure shift in
     days from the window's own dates (0 = exact)."""
     for w in cfg.travel_windows:
-        if (fare.dest not in w.destinations and not any_place) or fare.trip_length != w.nights:
+        if fare.dest not in w.destinations or fare.trip_length != w.nights:
             continue
         shift = (fare.depart_date - w.depart).days
         if abs(shift) <= w.flex_days:
@@ -89,6 +88,25 @@ def _change(cfg: Config, hist: list[tuple[str, int]], cents: int, currency: str)
             "since": prev_ts[:10]}
 
 
+def _google_deal(cfg: Config, d: dict) -> dict:
+    """One of Google's own deals (prices.deals) in the shape of a fare."""
+    cur = cfg.general.currency
+    return {
+        "dest": d["dest"],
+        "dest_name": d["name"],
+        "origin": cfg.general.origins[0],
+        "depart": d["depart"],
+        "return": d["return"],
+        "nights": d["nights"],
+        "price": fmt_price(Decimal(str(d["price"])), cur),
+        "vs_median": round(d["under"], 1),
+        "usual": fmt_price(Decimal(str(d["usual"])), cur),
+        "is_deal": True,
+        "change": None,
+        "link": d["link"],
+    }
+
+
 def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict | None:
     now = now or datetime.now()
     latest_scan = store.latest_scan()
@@ -97,82 +115,44 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
     good = store.latest_scan(priced=True)
     scan = good if good is not None else latest_scan
     results = store.results(good["id"]) if good is not None else []
-    baselines = store.baselines(cfg.general.currency)
     itins = store.itinerary_histories()
-    pct = cfg.thresholds.below_median_pct
     cur = cfg.general.currency
 
-    scored = []
-    surprises: dict[str, list[tuple]] = {}  # trip name -> cheap places you didn't pick
+    by_window: dict[str, list[dict]] = {}  # trip name -> fares
     for r in results:
         fare = _fare_from_row(r)
-        typical = None if r["typical_cents"] is None else Decimal(r["typical_cents"]) / 100
-        # a surprise whose place you've since picked is an ordinary trip fare
-        if r["found_by"] and _match_window(cfg, fare) is None:
-            s = score_surprise(cfg, fare, typical)
-            w = _match_window(cfg, fare, any_place=True)
-            if w is None or not s.is_deal(pct):
-                continue  # that trip is gone, or Google says it's not cheap
-            surprises.setdefault(w[0].name, []).append((r, fare, s))
-            continue
-        s = score_fare(cfg, baselines, fare, r["haul"], typical)
-        scored.append((r, fare, s))
-    scored.sort(key=lambda t: rank_key(t[2], pct))
-
-    by_window: dict[str | None, list[dict]] = {}  # trip name (None: no trip) -> fares, best first
-    for r, fare, s in scored:
         matched = _match_window(cfg, fare)
-        is_deal = s.is_deal(pct)
-        deal_by = None
-        if is_deal:
-            deal_by = "median" if s.history_pct is not None and s.history_pct >= pct else "cap"
+        if matched is None:
+            continue  # its trip is gone or has moved
+        w, shift = matched
+        span = prices.usual_range(cfg, store, fare.dest, w.depart, w.return_on)
+        usual = prices.middle(span)
+        under = prices.pct_under(fare.price, usual)
         hist = itins.get((fare.origin, fare.dest, r["depart_date"], r["return_date"]), [])
-        by_window.setdefault(matched[0].name if matched else None, []).append(
+        by_window.setdefault(w.name, []).append(
             {
                 "dest": fare.dest,
                 "dest_name": r["dest_name"],
                 "origin": fare.origin,
                 "depart": fare.depart_date.isoformat(),
                 "return": fare.return_date.isoformat(),
-                "shift": matched[1] if matched else None,
+                "shift": shift,
                 "nights": fare.trip_length,
                 "price": fmt_price(fare.price, cur),
                 "price_num": float(fare.price),
-                "vs_median": None if s.history_pct is None else round(s.history_pct, 1),
-                "is_deal": is_deal,
-                "deal_by": deal_by,
+                "vs_median": None if under is None else round(under, 1),
+                "usual": "–".join(fmt_price(Decimal(n), cur) for n in span) if span else None,
+                "is_deal": prices.is_deal(fare.price, usual),
                 "change": _change(cfg, hist, r["price_cents"], cur),
                 "link": r["deep_link"]
                 or flights_link(fare.origin, fare.dest, fare.depart_date, fare.return_date, cur, cfg.general.country),
             }
         )
 
-    def surprise(r: sqlite3.Row, fare: FareResult, s) -> dict:
-        hist = itins.get((fare.origin, fare.dest, r["depart_date"], r["return_date"]), [])
-        return {
-            "dest": fare.dest,
-            "dest_name": r["dest_name"],
-            "origin": fare.origin,
-            "depart": fare.depart_date.isoformat(),
-            "return": fare.return_date.isoformat(),
-            "nights": fare.trip_length,
-            "price": fmt_price(fare.price, cur),
-            "vs_median": round(s.history_pct, 1),  # % under `reference`
-            "reference": fmt_price(Decimal(r["typical_cents"]) / 100, cur),
-            "found_by": r["found_by"],
-            "is_deal": True,
-            "change": _change(cfg, hist, r["price_cents"], cur),
-            "link": r["deep_link"],
-        }
-
-    extra = {name: [surprise(*t) for t in sorted(found, key=lambda t: -t[2].history_pct)]
-             for name, found in surprises.items()}
     today = now.date()
     hauls = {r["dest"]: r["haul"] for r in results}
     windows = _build_windows(cfg, store, by_window, hauls, today)
-    for w in windows:
-        w["surprises"] = extra.get(w["name"], [])
-    other = by_window.get(None, [])[:OTHER_MAX]
+    other = [_google_deal(cfg, d) for d in prices.deals(cfg, store, today)]
     health = _health(cfg, latest_scan, good, now)
     levels = [w["level"] for w in windows]
     meta = {
@@ -188,13 +168,13 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
             "trips": len(windows),
             **{lvl: levels.count(lvl) for lvl in ("book", "watch", "soon", "closed", "none")},
             "other": len(other),
-            "other_deals": sum(1 for r in other if r["is_deal"]),
+            "other_deals": len(other),
         },
     }
     return {"meta": meta, "windows": windows, "other": other}
 
 
-def _build_windows(cfg: Config, store: Store, by_window: dict[str | None, list[dict]], hauls: dict[str, str],
+def _build_windows(cfg: Config, store: Store, by_window: dict[str, list[dict]], hauls: dict[str, str],
                    today: date) -> list[dict]:
     horizon = today + timedelta(days=cfg.general.horizon_days)
     names = {d.code: d.name for d in cfg.destinations.curated}
@@ -213,7 +193,7 @@ def _build_windows(cfg: Config, store: Store, by_window: dict[str | None, list[d
             base = dict(exact or min(group, key=lambda r: r["price_num"]))  # exact dates unpriced: nearest stand-in
             # Every priced departure in the flex range: one cell per day on the page.
             base["flex"] = [
-                {k: r[k] for k in ("shift", "depart", "return", "price", "price_num", "is_deal", "deal_by", "link")}
+                {k: r[k] for k in ("shift", "depart", "return", "price", "price_num", "is_deal", "link")}
                 for r in group
             ]
             fares.append(base)
@@ -255,6 +235,7 @@ def _build_windows(cfg: Config, store: Store, by_window: dict[str | None, list[d
                     key=lambda p: p["price_num"], default=None),
                 "fares": fares,
                 "missing": [{"dest": c, "dest_name": names.get(c, c)} for c in w.destinations if c not in priced],
+                "surprises": [_google_deal(cfg, d) for d in prices.deals(cfg, store, today, w)[:SURPRISES_MAX]],
                 "stays": _stays(cfg, store, w, names),
             }
         )

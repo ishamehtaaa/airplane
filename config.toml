@@ -1,19 +1,13 @@
-# Scanner settings. Your places, trips and price limits are not here: edit them
+# Scanner settings. Your places and trips are not here: edit them
 # on the website at /flights/settings (stored in var/settings.json on the server).
 
 [general]
 currency = "CAD"
 country = "CA"
-origins = ["YVR"]    # the first decides hauls and is where explore searches from
+origins = ["YVR"]    # the first decides hauls and is where deals are looked up from
 horizon_days = 330   # as far ahead as Google Flights prices
 lead_days = 7        # skip the next week
 data_dir = "var"
-
-# Nights you'd stay, by haul. Explore only considers fares this long.
-[trip_length]
-short = { min = 2, max = 5 }     # West Coast, Vegas, Calgary…
-medium = { min = 4, max = 8 }    # Hawaii, Mexico, East Coast…
-long = { min = 10, max = 14 }    # Asia, Europe, South America…
 
 # Haul by distance from your first origin.
 [hauls]
