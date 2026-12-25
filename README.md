@@ -1,6 +1,6 @@
 # deals: personal flight-deals scanner
 
-Watches Google Flights prices from Vancouver for two things:
+Watches Google Flights prices from Vancouver for a few things:
 
 1. **Your trips**: each trip (dates plus the places you'd go) is priced on its
    exact dates and a few days either side, every scan.
@@ -11,7 +11,14 @@ Watches Google Flights prices from Vancouver for two things:
    confirmed on Google Flights (at most 10 queries) before they are shown.
    This catches the cheap week in Lisbon you'd never have thought to search.
 
-3. **Stays**: hotels and vacation rentals for each trip's places, on the
+3. **Surprises**: for each trip, places you *didn't* pick that are unusually
+   cheap on its dates. Explore saves the cached price to everywhere it sees,
+   every day, for each trip's dates; a place at least `below_median_pct` under
+   its usual price, or under what those same dates have been going for lately
+   (a sudden drop, once 5 days are saved), is confirmed on Google (5 per trip,
+   15 per scan) and shown on the trip.
+
+4. **Stays**: hotels and vacation rentals for each trip's places, on the
    trip's own dates, from Google Hotels via [SerpApi](https://serpapi.com/google-hotels-api)
    (cheapest first, rated 4+). The free plan is 250 searches a month, so they
    are rationed: a place is searched again only every few days, and the

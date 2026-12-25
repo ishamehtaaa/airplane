@@ -12,7 +12,7 @@ from typing import Callable
 
 from . import places
 from .config import Config
-from .explore import Find
+from .explore import Find, Surprise
 from .google import FareResult, Google, ProviderError, RateLimitedError
 from .store import Store
 
@@ -32,12 +32,18 @@ class Query:
     window: str | None = None  # travel window name
     target: date | None = None  # the window's own departure
     max_stops: int | None = None
-    typical: Decimal | None = None  # explore: the route's usual cached price
+    typical: Decimal | None = None  # explore: the price it was compared against
+    found_by: str | None = None  # surprises: "usual" or "drop" (see explore.Surprise)
+    near: str | None = None  # surprises: the trip whose dates these are
 
     @property
     def label(self) -> str:
         route = f"{self.origin}->{self.dest} {self.nights}d"
-        return f"{route} · {self.window or 'explore'}"
+        return f"{route} · {self.window or self.what}"
+
+    @property
+    def what(self) -> str:
+        return f"instead, for {self.near}" if self.near else "explore"
 
 
 @dataclass(frozen=True)
@@ -63,16 +69,13 @@ class ScanOutcome:
 
 
 def trip_queries(cfg: Config, store: Store, origins: list[str], today: date) -> list[Query]:
-    earliest = today + timedelta(days=cfg.general.lead_days)
-    latest = today + timedelta(days=cfg.general.horizon_days)
     by_code = {p.code: p for p in cfg.destinations.curated}
     plan = []
     for w in sorted(cfg.travel_windows, key=lambda w: w.depart):
-        start = max(earliest, w.depart - timedelta(days=w.flex_days))
-        end = w.depart + timedelta(days=w.flex_days)
-        # skip until at least the earliest flex departure can be priced
-        if w.depart < earliest or start + timedelta(days=w.nights) > latest:
+        days = cfg.trip_departures(w, today)
+        if days is None:
             continue
+        start, end = days
         for code in w.destinations:
             p = by_code[code]
             h = places.haul(cfg, store, code, p.haul)
@@ -91,6 +94,16 @@ def explore_queries(cfg: Config, store: Store, finds: list[Find], today: date) -
               (f.ret - f.depart).days, max(earliest, f.depart - timedelta(days=EXPLORE_FLEX)),
               f.depart + timedelta(days=EXPLORE_FLEX), typical=f.typical)
         for f in finds
+    ]
+
+
+def surprise_queries(cfg: Config, store: Store, found: list[Surprise]) -> list[Query]:
+    origin = cfg.general.origins[0]
+    names = {p.code: p.name for p in cfg.destinations.curated}
+    return [
+        Query(origin, s.dest, names.get(s.dest) or places.name(store, s.dest), s.haul, s.trip.nights, s.start, s.end,
+              max_stops=s.trip.max_stops, typical=s.reference, found_by=s.found_by, near=s.trip.name)
+        for s in found
     ]
 
 

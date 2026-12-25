@@ -17,8 +17,8 @@ from . import explore, stays
 from .config import DEFAULT_CONFIG_PATH, Config, load_config, load_env_file
 from .dashboard import fmt_price, write_dashboard
 from .google import Google, flights_link
-from .scan import ScanFare, ScanOutcome, explore_queries, run_scan, trip_queries
-from .scoring import rank_key, score_fare
+from .scan import ScanFare, ScanOutcome, explore_queries, run_scan, surprise_queries, trip_queries
+from .scoring import rank_key, score_fare, score_surprise
 from .store import Store
 
 app = typer.Typer(help="Personal flight-deals scanner tuned to your schedule.", no_args_is_help=True)
@@ -43,6 +43,7 @@ def scan_once(
     """Price your trips, plus whatever explore finds; record it and rebuild the
     dashboard data."""
     today = date.today()
+    surprises: list[explore.Surprise] = []
     with Store.open(cfg, cfg_path) as store:
         plan = trip_queries(cfg, store, origins, today)
         log(f"trips: {len(plan)} queries from {'/'.join(origins)}")
@@ -59,6 +60,9 @@ def scan_once(
                     finds = sw.finds[: explore.CONFIRM]
                     log(f"explore: cached prices to {sw.routes} places ({sw.calls} calls, {sw.errors} failed); "
                         f"{len(sw.finds)} look cheap, confirming {len(finds)} on Google")
+                    surprises = sw.surprises
+                    log(f"explore: {len(surprises)} places you didn't pick look cheap on your trips' dates")
+                    plan += surprise_queries(cfg, store, surprises)
                     plan += explore_queries(cfg, store, finds, today)
         if dry_run or verbose:
             for q in plan:
@@ -81,6 +85,8 @@ def scan_once(
             store.record_scan(outcome, started, finished,
                               lambda f: flights_link(f.origin, f.dest, f.depart_date, f.return_date,
                                                      f.currency, cfg.general.country))
+            explore.note_duds(cfg, store, surprises, [sf.fare for sf in outcome.fares if sf.query.found_by],
+                              {f"{q.near}/{q.dest}" for q, _ in outcome.failures if q.found_by}, today)
         _refresh_stays(cfg, store, log)
         write_dashboard(cfg, store, cfg.data_dir(cfg_path))
 
@@ -128,7 +134,10 @@ def _print_fares(cfg: Config, cfg_path: Path, outcome: ScanOutcome, show_all: bo
 
     rows = []
     for sf in shown:
-        s = score_fare(cfg, baselines, sf.fare, sf.query.haul, sf.query.typical)
+        if sf.query.found_by:
+            s = score_surprise(cfg, sf.fare, sf.query.typical)
+        else:
+            s = score_fare(cfg, baselines, sf.fare, sf.query.haul, sf.query.typical)
         deal = s.is_deal(cfg.thresholds.below_median_pct)
         if deal or show_all:
             rows.append((rank_key(s, cfg.thresholds.below_median_pct), sf, s, deal))
@@ -140,7 +149,7 @@ def _print_fares(cfg: Config, cfg_path: Path, outcome: ScanOutcome, show_all: bo
     for _, sf, s, deal in rows:
         f, q = sf.fare, sf.query
         vs = "–" if s.history_pct is None else f"{abs(s.history_pct):.0f}% {'below' if s.history_pct >= 0 else 'above'}"
-        what = q.window or "explore"
+        what = q.window or q.what
         if sf.is_flex:
             what = f"{(f.depart_date - q.target).days:+d}d vs {q.window}"
         table.add_row(q.dest_name, f"{f.origin}→{f.dest}",

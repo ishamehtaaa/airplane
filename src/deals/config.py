@@ -7,7 +7,7 @@ import json
 import os
 import threading
 import tomllib
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -194,6 +194,16 @@ class Config(Model):
             if a.return_on >= b.depart:
                 raise ValueError(f"travel windows overlap: {a.name} and {b.name}")
         return self
+
+    def trip_departures(self, w: TravelWindow, today: date) -> tuple[date, date] | None:
+        """First and last departure to price for a trip (its dates and the flex
+        days around them); None while it's too soon or too far off to price."""
+        earliest = today + timedelta(days=self.general.lead_days)
+        latest = today + timedelta(days=self.general.horizon_days)
+        start = max(earliest, w.depart - timedelta(days=w.flex_days))
+        if w.depart < earliest or start + timedelta(days=w.nights) > latest:
+            return None
+        return start, w.depart + timedelta(days=w.flex_days)
 
     def data_dir(self, config_path: Path) -> Path:
         return config_path.parent / self.general.data_dir  # an absolute data_dir wins

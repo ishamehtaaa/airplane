@@ -16,7 +16,7 @@ from pathlib import Path
 from . import stays
 from .config import Config, TravelWindow, write_atomic
 from .google import FareResult, flights_link
-from .scoring import rank_key, score_fare
+from .scoring import rank_key, score_fare, score_surprise
 from .store import Store
 
 SCHEMA = 3
@@ -45,11 +45,11 @@ def _iso(ts: str) -> str:
     return datetime.fromisoformat(ts).astimezone().isoformat()
 
 
-def _match_window(cfg: Config, fare: FareResult) -> tuple[TravelWindow, int] | None:
+def _match_window(cfg: Config, fare: FareResult, any_place: bool = False) -> tuple[TravelWindow, int] | None:
     """The travel window a stored fare belongs to, and its departure shift in
     days from the window's own dates (0 = exact)."""
     for w in cfg.travel_windows:
-        if fare.dest not in w.destinations or fare.trip_length != w.nights:
+        if (fare.dest not in w.destinations and not any_place) or fare.trip_length != w.nights:
             continue
         shift = (fare.depart_date - w.depart).days
         if abs(shift) <= w.flex_days:
@@ -103,9 +103,18 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
     cur = cfg.general.currency
 
     scored = []
+    surprises: dict[str, list[tuple]] = {}  # trip name -> cheap places you didn't pick
     for r in results:
         fare = _fare_from_row(r)
         typical = None if r["typical_cents"] is None else Decimal(r["typical_cents"]) / 100
+        # a surprise whose place you've since picked is an ordinary trip fare
+        if r["found_by"] and _match_window(cfg, fare) is None:
+            s = score_surprise(cfg, fare, typical)
+            w = _match_window(cfg, fare, any_place=True)
+            if w is None or not s.is_deal(pct):
+                continue  # that trip is gone, or Google says it's not cheap
+            surprises.setdefault(w[0].name, []).append((r, fare, s))
+            continue
         s = score_fare(cfg, baselines, fare, r["haul"], typical)
         scored.append((r, fare, s))
     scored.sort(key=lambda t: rank_key(t[2], pct))
@@ -138,9 +147,31 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
             }
         )
 
+    def surprise(r: sqlite3.Row, fare: FareResult, s) -> dict:
+        hist = itins.get((fare.origin, fare.dest, r["depart_date"], r["return_date"]), [])
+        return {
+            "dest": fare.dest,
+            "dest_name": r["dest_name"],
+            "origin": fare.origin,
+            "depart": fare.depart_date.isoformat(),
+            "return": fare.return_date.isoformat(),
+            "nights": fare.trip_length,
+            "price": fmt_price(fare.price, cur),
+            "vs_median": round(s.history_pct, 1),  # % under `reference`
+            "reference": fmt_price(Decimal(r["typical_cents"]) / 100, cur),
+            "found_by": r["found_by"],
+            "is_deal": True,
+            "change": _change(cfg, hist, r["price_cents"], cur),
+            "link": r["deep_link"],
+        }
+
+    extra = {name: [surprise(*t) for t in sorted(found, key=lambda t: -t[2].history_pct)]
+             for name, found in surprises.items()}
     today = now.date()
     hauls = {r["dest"]: r["haul"] for r in results}
     windows = _build_windows(cfg, store, by_window, hauls, today)
+    for w in windows:
+        w["surprises"] = extra.get(w["name"], [])
     other = by_window.get(None, [])[:OTHER_MAX]
     health = _health(cfg, latest_scan, good, now)
     levels = [w["level"] for w in windows]

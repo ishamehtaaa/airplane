@@ -56,10 +56,22 @@ CREATE TABLE IF NOT EXISTS results (
   airline TEXT,
   deep_link TEXT,
   raw_json TEXT,
-  typical_cents INTEGER
+  typical_cents INTEGER,
+  found_by TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_results_route ON results(origin, dest, trip_length);
 CREATE INDEX IF NOT EXISTS idx_results_scan ON results(scan_id);
+CREATE TABLE IF NOT EXISTS trip_prices (
+  day TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  dest TEXT NOT NULL,
+  depart_date TEXT NOT NULL,
+  return_date TEXT NOT NULL,
+  currency TEXT NOT NULL,
+  cents INTEGER NOT NULL,
+  dud INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, origin, dest, depart_date, return_date, currency)
+);
 CREATE TABLE IF NOT EXISTS airports (
   iata TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -114,6 +126,9 @@ class Store:
         if "typical_cents" not in cols:  # added Dec 2026 for explore fares
             self.conn.execute("ALTER TABLE results ADD COLUMN typical_cents INTEGER")
             self.conn.commit()
+        if "found_by" not in cols:  # added Dec 2026 for surprises
+            self.conn.execute("ALTER TABLE results ADD COLUMN found_by TEXT")
+            self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()
@@ -145,14 +160,15 @@ class Store:
         scan_id = cur.lastrowid
         self.conn.executemany(
             "INSERT INTO results (scan_id, origin, dest, dest_name, haul, depart_date,"
-            " return_date, trip_length, price_cents, currency, deep_link, typical_cents)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " return_date, trip_length, price_cents, currency, deep_link, typical_cents, found_by)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     scan_id, f.origin, f.dest, sf.query.dest_name, sf.query.haul,
                     f.depart_date.isoformat(), f.return_date.isoformat(), f.trip_length,
                     cents(f.price), f.currency, link_for(f),
                     None if sf.query.typical is None else cents(sf.query.typical),
+                    sf.query.found_by,
                 )
                 for sf in outcome.fares
                 for f in [sf.fare]
@@ -167,7 +183,8 @@ class Store:
         Prices are first aggregated to one point per calendar day (the MIN seen
         that day), so scan frequency and duplicate re-scans don't skew the
         median. The trailing BASELINE_LAG_DAYS calendar days are excluded so a
-        live sale doesn't erase itself from the comparison.
+        live sale doesn't erase itself from the comparison. Surprises are left
+        out: they're only priced when cheap, which would drag "usual" down.
         """
         now = datetime.now()
         cutoff = (now - timedelta(days=days)).isoformat(timespec="seconds")
@@ -179,6 +196,7 @@ class Store:
                    MIN(r.price_cents) AS day_min_cents
             FROM results r JOIN scans s ON s.id = r.scan_id
             WHERE s.started_at >= ? AND date(s.started_at) <= ? AND r.currency = ?
+              AND r.found_by IS NULL
             GROUP BY r.origin, r.dest, r.trip_length, scan_day
             """,
             (cutoff, lag_day, currency),
@@ -227,6 +245,48 @@ class Store:
             key = (row["origin"], row["dest"], row["depart_date"], row["return_date"])
             out.setdefault(key, []).append((row["started_at"], row["cents"]))
         return out
+
+    # -- trip_prices: per day, the cheapest cached price to every place on each
+    #    trip's dates, picked or not (explore); how surprises know a drop --
+
+    def record_trip_prices(self, day: date, origin: str, depart: date, ret: date, currency: str,
+                           prices: dict[str, Decimal]) -> None:
+        """Keeps the lowest seen that day."""
+        self.conn.executemany(
+            "INSERT INTO trip_prices (day, origin, dest, depart_date, return_date, currency, cents)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET cents = MIN(cents, excluded.cents)",
+            [(day.isoformat(), origin, dest, depart.isoformat(), ret.isoformat(), currency, cents(p))
+             for dest, p in prices.items()],
+        )
+        self.conn.commit()
+
+    def trip_price_history(self, day: date, origin: str, depart: date, ret: date, currency: str,
+                           days: int = 30) -> dict[str, list[Decimal]]:
+        """dest -> its price on each of the days before `day` that had one."""
+        out: dict[str, list[Decimal]] = {}
+        for r in self.conn.execute(
+            "SELECT dest, cents FROM trip_prices WHERE origin = ? AND depart_date = ? AND return_date = ?"
+            " AND currency = ? AND day < ? AND day >= ?",
+            (origin, depart.isoformat(), ret.isoformat(), currency, day.isoformat(),
+             (day - timedelta(days=days)).isoformat()),
+        ):
+            out.setdefault(r["dest"], []).append(Decimal(r["cents"]) / 100)
+        return out
+
+    def trip_duds(self, day: date, origin: str, depart: date, ret: date) -> set[str]:
+        """Places Google already said no to that day, for these dates."""
+        return {r["dest"] for r in self.conn.execute(
+            "SELECT dest FROM trip_prices WHERE day = ? AND origin = ? AND depart_date = ? AND return_date = ? AND dud",
+            (day.isoformat(), origin, depart.isoformat(), ret.isoformat()),
+        )}
+
+    def mark_trip_dud(self, day: date, origin: str, dest: str, depart: date, ret: date) -> None:
+        self.conn.execute(
+            "UPDATE trip_prices SET dud = 1 WHERE day = ? AND origin = ? AND dest = ? AND depart_date = ?"
+            " AND return_date = ?",
+            (day.isoformat(), origin, dest, depart.isoformat(), ret.isoformat()),
+        )
+        self.conn.commit()
 
     # -- stays: one row per SerpApi search (failed ones too: they're budget) --
 

@@ -84,6 +84,14 @@ def score_fare(cfg: Config, baselines: dict, fare: FareResult, haul: str, typica
     return score(fare, haul, thresholds_for(cfg, fare.dest), baseline_for(cfg, baselines, fare, typical))
 
 
+def score_surprise(cfg: Config, fare: FareResult, reference: Decimal) -> DealScore:
+    """A place you didn't pick, on a trip's dates: only against the price
+    explore compared it with. It has no fair Google history (it is only priced
+    when it looks cheap), and your price limits aren't about surprises."""
+    points = cfg.thresholds.min_history_points
+    return score(fare, "", cfg.thresholds.model_copy(update={"max_price": {}}), RouteBaseline(reference, points))
+
+
 def rank_key(s: DealScore, below_median_pct: float) -> tuple:
     """Sort ascending: deals first, most-below-median first, cheapest per day first."""
     return (
