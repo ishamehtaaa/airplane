@@ -118,7 +118,7 @@ class DashboardCfg(Model):
 
 class StaysCfg(Model):
     """Hotels and vacation rentals for your trips (SerpApi Google Hotels).
-    The monthly limit covers flight price searches too (prices.py)."""
+    The monthly limit covers the deals list too (prices.py)."""
 
     enabled: bool = True
     guests: int = Field(default=2, ge=1, le=6)
@@ -156,12 +156,20 @@ class TravelWindow(Model):
 
 class Config(Model):
     general: GeneralCfg = GeneralCfg()
+    trip_length: dict[str, Range]  # nights per haul, for your places on any dates (explore.py)
     hauls: HaulsCfg = HaulsCfg()
     scan: ScanCfg = ScanCfg()
     destinations: DestinationsCfg = DestinationsCfg()
     travel_windows: list[TravelWindow] = []
     dashboard: DashboardCfg = DashboardCfg()
     stays: StaysCfg = StaysCfg()
+
+    @field_validator("trip_length")
+    @classmethod
+    def _all_hauls(cls, v: dict[str, Range]) -> dict[str, Range]:
+        if set(v) != set(HAUL_CLASSES):
+            raise ValueError(f"trip_length needs exactly {HAUL_CLASSES}")
+        return v
 
     @model_validator(mode="after")
     def _windows(self) -> "Config":

@@ -1,4 +1,4 @@
-"""One scan: Google date-grid queries for your trips,
+"""One scan: Google date-grid queries for your trips and explore's finds,
 run one at a time with a little jitter."""
 
 from __future__ import annotations
@@ -6,14 +6,16 @@ from __future__ import annotations
 import random
 import time
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import Callable
 
 from . import places
 from .config import Config
+from .explore import Find
 from .google import FareResult, Google, ProviderError, RateLimitedError
 from .store import Store
 
+EXPLORE_FLEX = 2  # explore also prices departures this many days either side
 RATE_LIMIT_PAUSES = (60, 120, 300)  # seconds to wait after each 429 before retrying
 
 
@@ -26,14 +28,14 @@ class Query:
     nights: int
     start: date  # departure range priced
     end: date
-    window: str  # travel window name
-    target: date  # the window's own departure
+    window: str | None = None  # travel window name; None for explore
+    target: date | None = None  # the window's own departure
     max_stops: int | None = None
 
     @property
     def label(self) -> str:
         route = f"{self.origin}->{self.dest} {self.nights}d"
-        return f"{route} · {self.window}"
+        return f"{route} · {self.window or 'explore'}"
 
 
 @dataclass(frozen=True)
@@ -44,7 +46,7 @@ class ScanFare:
     @property
     def is_flex(self) -> bool:
         """A travel-window fare on a departure other than the window's own."""
-        return self.fare.depart_date != self.query.target
+        return self.query.target is not None and self.fare.depart_date != self.query.target
 
 
 @dataclass
@@ -73,6 +75,13 @@ def trip_queries(cfg: Config, store: Store, origins: list[str], today: date) -> 
                 plan.append(Query(origin, code, p.name, h, w.nights, start, end,
                                   window=w.name, target=w.depart, max_stops=w.max_stops))
     return plan
+
+
+def explore_queries(cfg: Config, finds: list[Find], today: date) -> list[Query]:
+    earliest = today + timedelta(days=cfg.general.lead_days)
+    flex = timedelta(days=EXPLORE_FLEX)
+    return [Query(cfg.general.origins[0], f.dest, f.name, f.haul, (f.ret - f.depart).days,
+                  max(earliest, f.depart - flex), f.depart + flex) for f in finds]
 
 
 def run_scan(
@@ -118,8 +127,10 @@ def run_scan(
             outcome.queries_empty += 1
         valid = sorted((f for f in fares if q.start <= f.depart_date <= q.end and f.trip_length == q.nights),
                        key=lambda f: f.price)
-        # every priced day: the website draws them as a grid
-        outcome.fares.extend(ScanFare(q, f) for f in valid)
+        # trips keep every priced day (the website draws them as a grid);
+        # explore keeps the cheapest
+        kept = valid if q.window else valid[:1]
+        outcome.fares.extend(ScanFare(q, f) for f in kept)
         if on_progress:
-            on_progress(q, len(valid), None)
+            on_progress(q, len(kept), None)
     return outcome

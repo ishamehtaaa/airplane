@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -10,6 +11,7 @@ from urllib.parse import quote_plus
 
 from fli.models import Airport, DateSearchFilters, FlightSegment, MaxStops, PassengerInfo, TripType
 from fli.search import SearchDates
+from fli.search import dates as fli_dates
 from fli.search.exceptions import SearchHTTPError
 
 # Google prices round trips whose return is at most ~330 days out
@@ -33,6 +35,7 @@ class FareResult:
     return_date: date
     price: Decimal
     currency: str
+    usual: Decimal | None = None  # what Google says this trip usually costs
 
     @property
     def trip_length(self) -> int:
@@ -44,11 +47,50 @@ def flights_link(origin: str, dest: str, depart: date, ret: date, currency: str,
     return f"https://www.google.com/travel/flights?q={quote_plus(q)}&curr={currency}&gl={country}"
 
 
+def usual_price(payload) -> Decimal | None:
+    """The usual price in a Google results page, the one behind its "prices are
+    currently low/typical/high" note; None when Google doesn't give one.
+    Block 5 is [level, [_, cheapest now], [_, usual], [_, difference], …]
+    (checked Dec 2026 against SerpApi's price insights and deals)."""
+    try:
+        now, usual, diff = (payload[5][i][1] for i in (1, 2, 3))
+        # the three must agree, or the page's layout has changed
+        return Decimal(str(usual)) if usual > 0 and abs((usual - now) - diff) <= 2 else None
+    except (IndexError, KeyError, TypeError):
+        return None
+
+
+_page = threading.local()  # fli prices each date on its own thread, one page each
+_fetch_payload = fli_dates.fetch_payload
+
+
+def _remember_page(client, url):
+    _page.payload = _fetch_payload(client, url)
+    return _page.payload
+
+
+fli_dates.fetch_payload = _remember_page
+
+
+class _Search(SearchDates):
+    """fli's date search, also keeping each date's usual price."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.usual: dict[date, Decimal | None] = {}
+
+    def _price_one_date(self, filters, day, **kw):
+        _page.payload = None
+        out = super()._price_one_date(filters, day, **kw)
+        self.usual[day.date()] = usual_price(_page.payload)
+        return out
+
+
 class Google:
     def __init__(self, currency: str, country: str) -> None:
         self.currency = currency
         self.country = country
-        self._search = SearchDates()
+        self._search = _Search()
         # Google throttles cloud IPs, so the server sends these requests (and
         # only these) through a proxy, e.g. socks5h://warp:1080.
         proxy = os.environ.get("FLIGHTS_PROXY", "").strip()
@@ -89,6 +131,7 @@ class Google:
             to_date=end.isoformat(),
             duration=nights,
         )
+        self._search.usual = {}
         try:
             points = self._search.search(filters, currency=self.currency, country=self.country) or []
         except SearchHTTPError as e:
@@ -104,7 +147,8 @@ class Google:
                 dep, ret = p.date
                 if p.price and p.price > 0:
                     out.append(FareResult(origin, dest, dep.date(), ret.date(),
-                                          Decimal(str(p.price)), self.currency))
+                                          Decimal(str(p.price)), self.currency,
+                                          self._search.usual.get(dep.date())))
             except (TypeError, ValueError, AttributeError):
                 unreadable += 1  # response shape changed for this point
         if points and unreadable == len(points):

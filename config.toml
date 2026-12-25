@@ -9,6 +9,12 @@ horizon_days = 330   # as far ahead as Google Flights prices
 lead_days = 7        # skip the next week
 data_dir = "var"
 
+# Nights you'd stay, by haul, when looking for cheap dates to your places.
+[trip_length]
+short = { min = 2, max = 5 }     # West Coast, Vegas, Calgary…
+medium = { min = 4, max = 8 }    # Hawaii, Mexico, East Coast…
+long = { min = 10, max = 14 }    # Asia, Europe, South America…
+
 # Haul by distance from your first origin.
 [hauls]
 short_max_km = 2800

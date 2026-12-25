@@ -36,6 +36,7 @@ def _fare_from_row(r: sqlite3.Row) -> FareResult:
         return_date=date.fromisoformat(r["return_date"]),
         price=Decimal(r["price_cents"]) / 100,
         currency=r["currency"],
+        usual=None if r["usual_cents"] is None else Decimal(r["usual_cents"]) / 100,
     )
 
 
@@ -119,17 +120,17 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
     cur = cfg.general.currency
 
     by_window: dict[str, list[dict]] = {}  # trip name -> fares
+    places: list[dict] = []  # deals to your places on other dates
     for r in results:
         fare = _fare_from_row(r)
         matched = _match_window(cfg, fare)
-        if matched is None:
-            continue  # its trip is gone or has moved
-        w, shift = matched
-        span = prices.usual_range(cfg, store, fare.dest, w.depart, w.return_on)
-        usual = prices.middle(span)
-        under = prices.pct_under(fare.price, usual)
+        deal = prices.is_deal(fare.price, fare.usual)
+        if matched is None and not deal:
+            continue
+        w, shift = matched or (None, None)
+        under = prices.pct_under(fare.price, fare.usual)
         hist = itins.get((fare.origin, fare.dest, r["depart_date"], r["return_date"]), [])
-        by_window.setdefault(w.name, []).append(
+        (by_window.setdefault(w.name, []) if w else places).append(
             {
                 "dest": fare.dest,
                 "dest_name": r["dest_name"],
@@ -141,8 +142,8 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
                 "price": fmt_price(fare.price, cur),
                 "price_num": float(fare.price),
                 "vs_median": None if under is None else round(under, 1),
-                "usual": "–".join(fmt_price(Decimal(n), cur) for n in span) if span else None,
-                "is_deal": prices.is_deal(fare.price, usual),
+                "usual": None if fare.usual is None else fmt_price(fare.usual, cur),
+                "is_deal": deal,
                 "change": _change(cfg, hist, r["price_cents"], cur),
                 "link": r["deep_link"]
                 or flights_link(fare.origin, fare.dest, fare.depart_date, fare.return_date, cur, cfg.general.country),
@@ -152,7 +153,9 @@ def build_rows(cfg: Config, store: Store, now: datetime | None = None) -> dict |
     today = now.date()
     hauls = {r["dest"]: r["haul"] for r in results}
     windows = _build_windows(cfg, store, by_window, hauls, today)
-    other = [_google_deal(cfg, d) for d in prices.deals(cfg, store, today)]
+    mine = {f["dest"] for f in places}
+    other = places + [_google_deal(cfg, d) for d in prices.deals(cfg, store, today) if d["dest"] not in mine]
+    other.sort(key=lambda f: -f["vs_median"])
     health = _health(cfg, latest_scan, good, now)
     levels = [w["level"] for w in windows]
     meta = {
@@ -193,7 +196,7 @@ def _build_windows(cfg: Config, store: Store, by_window: dict[str, list[dict]], 
             base = dict(exact or min(group, key=lambda r: r["price_num"]))  # exact dates unpriced: nearest stand-in
             # Every priced departure in the flex range: one cell per day on the page.
             base["flex"] = [
-                {k: r[k] for k in ("shift", "depart", "return", "price", "price_num", "is_deal", "link")}
+                {k: r[k] for k in ("shift", "depart", "return", "price", "price_num", "usual", "is_deal", "link")}
                 for r in group
             ]
             fares.append(base)

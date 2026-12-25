@@ -1,5 +1,5 @@
 """SQLite persistence: every scan's results, so the dashboard can
-show how prices moved, plus the SerpApi searches (stays, usual prices)."""
+show how prices moved, plus the SerpApi searches (stays, deals)."""
 
 from __future__ import annotations
 
@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS results (
   stops INTEGER,
   airline TEXT,
   deep_link TEXT,
-  raw_json TEXT
+  raw_json TEXT,
+  usual_cents INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_results_route ON results(origin, dest, trip_length);
 CREATE INDEX IF NOT EXISTS idx_results_scan ON results(scan_id);
@@ -78,18 +79,16 @@ CREATE TABLE IF NOT EXISTS stay_searches (
   stays_json TEXT,
   error TEXT
 );
-CREATE TABLE IF NOT EXISTS price_searches (
+CREATE TABLE IF NOT EXISTS deal_searches (
   id INTEGER PRIMARY KEY,
   searched_at TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  dest TEXT NOT NULL,
   depart_date TEXT NOT NULL,
   return_date TEXT NOT NULL,
   currency TEXT NOT NULL,
-  data_json TEXT,
+  deals_json TEXT,
   error TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_price_searches ON price_searches(kind, dest, depart_date, return_date);
+CREATE INDEX IF NOT EXISTS idx_deal_searches ON deal_searches(depart_date, return_date);
 CREATE INDEX IF NOT EXISTS idx_stay_searches_trip ON stay_searches(dest, kind, check_in, check_out, guests);
 PRAGMA user_version = 3;
 """
@@ -110,6 +109,10 @@ class Store:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=30000")
         self.conn.executescript(SCHEMA)
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(results)")}
+        if "usual_cents" not in cols:  # added Dec 2026: Google's usual price
+            self.conn.execute("ALTER TABLE results ADD COLUMN usual_cents INTEGER")
+            self.conn.commit()
         self._airports_checked = False
 
     def close(self) -> None:
@@ -142,13 +145,14 @@ class Store:
         scan_id = cur.lastrowid
         self.conn.executemany(
             "INSERT INTO results (scan_id, origin, dest, dest_name, haul, depart_date,"
-            " return_date, trip_length, price_cents, currency, deep_link)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " return_date, trip_length, price_cents, currency, deep_link, usual_cents)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     scan_id, f.origin, f.dest, sf.query.dest_name, sf.query.haul,
                     f.depart_date.isoformat(), f.return_date.isoformat(), f.trip_length,
                     cents(f.price), f.currency, link_for(f),
+                    None if f.usual is None else cents(f.usual),
                 )
                 for sf in outcome.fares
                 for f in [sf.fare]
@@ -203,11 +207,11 @@ class Store:
         self.conn.commit()
 
     def searches_since(self, since: datetime) -> int:
-        """Every SerpApi search: stays and flight prices share one budget."""
+        """Every SerpApi search: stays and deals share one budget."""
         at = since.isoformat(timespec="seconds")
         return self.conn.execute(
             "SELECT (SELECT COUNT(*) FROM stay_searches WHERE searched_at >= ?)"
-            " + (SELECT COUNT(*) FROM price_searches WHERE searched_at >= ?)", (at, at)
+            " + (SELECT COUNT(*) FROM deal_searches WHERE searched_at >= ?)", (at, at)
         ).fetchone()[0]
 
     def latest_stays(self, dest: str, kind: str, check_in: date, check_out: date, guests: int) -> tuple[str, list[dict]] | None:
@@ -219,32 +223,29 @@ class Store:
         ).fetchone()
         return None if row is None else (row["searched_at"], json.loads(row["stays_json"]))
 
-    # -- price_searches: what Google says flights usually cost (prices.py) --
+    # -- deals: one row per search of Google's deals list (prices.py); "" dates are any dates --
 
-    def record_price_search(self, kind: str, dest: str, depart: str, ret: str, currency: str,
-                            data: str | None, error: str | None) -> None:
+    def record_deal_search(self, depart: str, ret: str, currency: str, deals: str | None, error: str | None) -> None:
         self.conn.execute(
-            "INSERT INTO price_searches (searched_at, kind, dest, depart_date, return_date, currency, data_json, error)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (datetime.now().isoformat(timespec="seconds"), kind, dest, depart, ret, currency, data, error),
+            "INSERT INTO deal_searches (searched_at, depart_date, return_date, currency, deals_json, error)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (datetime.now().isoformat(timespec="seconds"), depart, ret, currency, deals, error),
         )
         self.conn.commit()
 
-    def price_search_times(self, kind: str, dest: str, depart: str, ret: str, currency: str) -> tuple[str | None, str | None]:
+    def deal_search_times(self, depart: str, ret: str, currency: str) -> tuple[str | None, str | None]:
         """When this was last answered, and last tried at all."""
         return tuple(self.conn.execute(
-            "SELECT MAX(CASE WHEN data_json IS NOT NULL THEN searched_at END), MAX(searched_at) FROM price_searches"
-            " WHERE kind = ? AND dest = ? AND depart_date = ? AND return_date = ? AND currency = ?",
-            (kind, dest, depart, ret, currency),
+            "SELECT MAX(CASE WHEN deals_json IS NOT NULL THEN searched_at END), MAX(searched_at) FROM deal_searches"
+            " WHERE depart_date = ? AND return_date = ? AND currency = ?", (depart, ret, currency),
         ).fetchone())
 
-    def latest_price_search(self, kind: str, dest: str, depart: str, ret: str, currency: str) -> dict | list | None:
+    def latest_deals(self, depart: str, ret: str, currency: str) -> list[dict]:
         row = self.conn.execute(
-            "SELECT data_json FROM price_searches WHERE kind = ? AND dest = ? AND depart_date = ? AND return_date = ?"
-            " AND currency = ? AND data_json IS NOT NULL ORDER BY id DESC LIMIT 1",
-            (kind, dest, depart, ret, currency),
+            "SELECT deals_json FROM deal_searches WHERE depart_date = ? AND return_date = ? AND currency = ?"
+            " AND deals_json IS NOT NULL ORDER BY id DESC LIMIT 1", (depart, ret, currency),
         ).fetchone()
-        return None if row is None else json.loads(row["data_json"])
+        return [] if row is None else json.loads(row["deals_json"])
 
     # -- airports: IATA coordinates for distance-derived haul (see places.py) ---
 
