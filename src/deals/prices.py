@@ -25,7 +25,7 @@ from .store import Store
 
 API_URL = "https://serpapi.com/search"
 DEAL_PCT = 20
-REFRESH_DAYS = 4
+REFRESH_DAYS = 2
 NIGHTS_SLACK = 2  # surprises may be this many nights longer or shorter than the trip
 MAX_FLYING = 0.2  # …and spend at most this share of it in the air
 
